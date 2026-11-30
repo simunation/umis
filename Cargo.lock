@@ -5946,7 +5946,6 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "proptest",
- "rand_core 0.10.1",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
