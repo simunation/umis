@@ -81,6 +81,32 @@ pub fn genesis_board(seed: &Hash, p: &StencilParams, point: [i32; 3]) -> Grid {
             }
             g
         }
+        RuleId::Shallow => {
+            // Still water with raised drops (+1/4 depth, radius n/8) that spread as rings and
+            // interfere across zone borders (pattern 1: one per zone, centred).
+            let one = umis_stencil::shallow::U;
+            let mut g = Grid::filled(n, n, &umis_stencil::shallow::cell(one, 0, 0));
+            let rad = (n as i64 / 8).max(2);
+            let drops: Vec<(i64, i64)> = if p.pattern == 1 {
+                vec![(n as i64 / 2, n as i64 / 2)]
+            } else {
+                (0..2).map(|_| ((r.next_u32() as usize % n) as i64, (r.next_u32() as usize % n) as i64)).collect()
+            };
+            for y in 0..n as i64 {
+                for x in 0..n as i64 {
+                    let lift: i64 = drops
+                        .iter()
+                        .map(|(cx, cy)| {
+                            let d2 = (x - cx).pow(2) + (y - cy).pow(2);
+                            if d2 < rad * rad { (one / 4) * (rad * rad - d2) / (rad * rad) } else { 0 }
+                        })
+                        .sum();
+                    let h = one + lift.min(one / 2);
+                    g.cell_mut(x as usize, y as usize).copy_from_slice(&umis_stencil::shallow::cell(h, 0, 0));
+                }
+            }
+            g
+        }
         RuleId::GrayScott { .. } => {
             // All substrate with a few catalyst squares (pattern 1: one per zone, centred).
             let gs = umis_stencil::grayscott::U as u32;
@@ -117,6 +143,16 @@ pub fn render_channels(rule: &RuleId, g: &Grid) -> (u32, Vec<f32>) {
         RuleId::GrayScott { .. } => {
             let one = umis_stencil::grayscott::U as f32;
             (2, g.data.iter().map(|v| *v as f32 / one).collect())
+        }
+        RuleId::Shallow => {
+            // depth − 1 and the velocity
+            let one = umis_stencil::shallow::U as f32;
+            let off = one;
+            let mut out = Vec::with_capacity(3 * g.w * g.h);
+            for c in g.data.chunks_exact(5) {
+                out.extend([(c[0] as f32 - one) / one, (c[3] as f32 - off) / one, (c[4] as f32 - off) / one]);
+            }
+            (3, out)
         }
     }
 }

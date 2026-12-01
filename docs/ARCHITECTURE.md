@@ -314,6 +314,14 @@ aggregates in `agg_pool` and proposers include them; the beacon marks the commit
 nothing waits for an aggregate. `agg_min_age` makes an aggregator wait (batching; tests aggregate after
 settlement).
 
+**Pruned archive (INV-STENCIL-AGG-5, 2026-12-01).** Every node keeps canonical blocks to serve syncing peers.
+Once a commitment's aggregate is final, `Node::prune_aggregated_proofs` (every 8 blocks, with chain pruning)
+swaps the archived leaf proofs of that commitment for the aggregate's proofs (`BeaconChain::substitute_proofs`;
+block hashes cover only the proof commitments). It scans each final block once: a commitment's first proof
+envelope is its original, a later one for the same key its aggregate. Beacon validation accepts proofs that do
+not match their committed addresses only as a whole aggregate, each verified like any proof, so a node syncing
+from genesis validates pruned blocks normally.
+
 **Share checks off the event loop (B8, 2026-11-25).** A proof share this node can verify
 alone (an async backend, a single-slot block whose states it holds, not a group part) is not
 verified in `ZoneEngine::on_share`: the verdict is `ShareVerdict::Check(ShareCheck)`, a

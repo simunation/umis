@@ -58,8 +58,9 @@ Read `.plan/HANDOFF.md` first (how to build, test, machine quirks, conventions).
    (share checks off the event loop); ~~B9~~ done 2026-11-25 (recursion tables padded to 32 rows).
 7. ~~**Separate aggregator role**~~ **done 2026-11-25** (INV-STENCIL-AGG-4): genesis `agg_lag`; members prove
    plain leaves, aggregators (`NodeConfig::aggregator`) replace proven commitments' leaf proofs by aggregates in a
-   window; missing aggregates are harmless. Follow-ups: pruning of replaced leaf proofs (archive size, the point of
-   aggregating), aggregator incentives, and a devnet run with `agg_lag` (`umis-cli genesis` needs a flag).
+   window; missing aggregates are harmless. ~~Pruning of replaced leaf proofs~~ **done 2026-12-01**
+   (INV-STENCIL-AGG-5: archived leaf proofs replaced by the aggregate once it is final; syncing nodes validate
+   the pruned archive). Follow-ups: aggregator incentives, a devnet run with `agg_lag`.
 
 8. **Faster layer 1 (2026-11-25, owner: "make the LBM proof narrower so aggregation keeps up"):** generic, not
    LBM-specific. LogUp budget up to `blowup + 1` (aggregation leaf 5 → 9: LBM leaf 3.49 → 2.66 MB) and
@@ -68,6 +69,35 @@ Read `.plan/HANDOFF.md` first (how to build, test, machine quirks, conventions).
    under 2^16 (~30 % fewer opened leaf columns): hash limbs as expressions (−1,800 LBM columns) plus a narrower
    LBM rule (one rounding step instead of two: −8 columns and −8 lookups per cell) might reach it; measure first.
    Aggregation parallelises across slots and machines (the `agg_lag` window), so it need not match the prover.
+
+9. **Session 2026-12-01 (owner: "plan each next step, implement and test them"):**
+   - ~~Prune replaced leaf proofs~~ **done** (INV-STENCIL-AGG-5, above).
+   - ~~Aggregator rewards~~ **done, off by default** (INV-STENCIL-AGG-6): genesis `proof_reward` / `agg_reward`
+     (`umis-cli genesis --proof-reward N --agg-reward N`), paid to `pc.signer`. The amounts are the owner's call.
+   - **Shallow water** (toy 5, `--rule shallow`): division by a variable, depth in flux form (mass exact). Built,
+     tested, mutation-checked; SimNet `stencil-sw`, `stencil-sw-stark`.
+   - **Layer-1 round 2 measured, not built:** at J101 an LBM 32² leaf opens ~8,800 values per query (main 5,548,
+     LogUp 2,980 flattened, quotient 40, other tables ~200): ~1,284 Poseidon2 calls per query + 11k fixed = 88k
+     (2^17). The next halving needs < 65,536, i.e. ~34 % fewer opened values; hash limbs as expressions (−1,800)
+     plus one LBM rounding stage (−8 columns, −8 lookups per cell, ≈ −830 opened) reach ~30 %: borderline, and the
+     limb change touches the core digest AIR. A W32 Poseidon2 (rate 24, P3R has `KOALA_BEAR_D1_W32`) would save
+     ~30 % of row hashing only (wider table rows) and needs a new native leaf hash. Not worth it now.
+   - **GPU diagnosis:** `nvidia-smi -q` shows the A6000 at PCIe **Gen 1** ×16 (max Gen 4, host Gen 5) while
+     others' jobs keep it at ~10 %: the link down-trains at low load; if it stays there under our transfers that
+     explains 1.7 GB/s (owner: BIOS ASPM / power management, or keep it at P0). The 3090 Ti is in a Gen 3 **×4**
+     slot (chipset lanes): a hardware limit. GPU LDE + quotient on the device stays the plan, worth it only after
+     the links are fixed.
+   - CI: three parallel jobs (`PART=lint|tests|scenarios scripts/check.sh`), no browser tooling.
+   - **Devnet with aggregators** (heat 32², 2×2 zones, `koalabear-agg`, `--agg-lag 8`, rewards 3/2, 4 validators
+     with `NODE_ARGS=--aggregator`; machine load 25–40): found and fixed three bugs (stencil-spec AGG-4 "Devnet
+     findings": single-slot commitments could not be aggregated, a tree-build deadlock in the prover pool,
+     aggregation starving leaf proofs) and the malleable aggregate encoding. Final run, 102 slots: 0 rollbacks,
+     226 of 408 commitments aggregated, 207 pruned per node (77 MB each), rewards paid; a fresh node joining at
+     slot ~100 synced from genesis through the pruned archive (0 rejected blocks, finalized hashes agree).
+     Under this load owners fall behind and fallbacks duplicate (~230 aggregates made per node): aggregation
+     throughput, not correctness. Command: `HTTP=127.0.0.1:18431 DETACH=1 NODE_ARGS=--aggregator
+     GENESIS_ARGS="--task stencil --rule heat --n-loc 32 --region 2,2 --slot-ticks 16 --stark-config
+     koalabear-agg --agg-lag 8" scripts/devnet.sh 4`.
 
 ## Commands (copy-paste)
 

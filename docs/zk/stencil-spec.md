@@ -256,9 +256,29 @@ Forgeries (mutation-checked): `v_squared_cannot_shift_into_its_remainder` (`(w �
 `r1`'s range) and `the_update_cannot_round_the_other_way` (stopped only by `ru`'s range). P100 clears the target
 at 32² (`gray_scott_clears_the_target_at_p100`).
 
+## 6d''. Toy 5: shallow water (`shallow.rs`, 2026-12-01)
+
+Five values per cell (`h`, `mx = hu + 2^13`, `my`, `ux = u + 2^10`, `uy`; units `U = 2^10`), radius 1,
+Lax–Friedrichs with `λ = 1/4`, `g = 2`. The new difficulty is **division by a variable**: the velocity
+`hu'·U = u'·h' + ru` with `0 ≤ ru < h'` (two range requests, `ru` and `h' − 1 − ru`), kept in the state so that
+neighbours read it (step constraints see neighbours' values, not their helpers). The depth is updated in **flux
+form**: each face flux `8(h_a − h_b) + 4(F_a + F_b) + 16 = 32·Φ + rΦ` (a 13-bit offset helper and its 5-bit
+remainder) is rounded once by a formula of its two cells, so both neighbours use the same integer and mass is
+conserved exactly (the average form gained 11 % mass in 30 steps: nearest rounding hits exact halves one time in
+eight). Momentum uses the average form with the exact flux products `hu·u + h²` (`|N| ≤ 2^29`). Every equation is
+an integer equation below `p/2`, each helper unique given its range (RULE-2). Degree 2; 9 constraints, 5 + 19
+range requests per cell. Rest (`h = U`, no flow) is the boundary and an exact fixed point; `Shallow::provable`
+checks the regime (`1 ≤ h ≤ 2^12`, `|hu| < 2^13`, `|u| < 1`).
+
+Forgeries (release verifier, each mutation-checked by replacing exactly that range request):
+`the_velocity_cannot_round_down_past_its_divisor` (`u' − 1`, `ru + h'`: only `h' − 1 − ru`),
+`the_velocity_cannot_round_up` (only `ru ≥ 0`), `a_face_flux_cannot_round_the_other_way` (`Φ + 1`, `rΦ − 32`,
+the depth and both velocity remainders following: only `rΦ`'s range). P100 clears the target at 32²
+(`shallow_water_clears_the_target_at_p100`). SimNet `stencil-sw`, `stencil-sw-stark`.
+
 ## 6e. The zone task (`crates/task-stencil`, INV-STENCIL-TASK-*)
 
-`stencil2d@1`, layer `stencil`: an `n × n` zone of any rule (`RuleId::{Life, Heat, Lbm, GrayScott}`). Its protocol
+`stencil2d@1`, layer `stencil`: an `n × n` zone of any rule (`RuleId::{Life, Heat, Lbm, GrayScott, Shallow}`). Its protocol
 semantics are life2d's, generalised:
 - generation-tagged payloads of `k·r`-wide edges and corners;
 - hold and birth, so committed states are globally exact;
@@ -337,8 +357,9 @@ Details: `docs/zk/aggregation.md` §Native batch leaves.
   proven within `L` at leaf cost. Aggregator nodes (`NodeConfig::aggregator`, full nodes in SimNet) then build
   one aggregate per proven commitment from their own states (`ProveJob::aggregate` → `aggregate_batch`, off the
   event loop) and gossip it as a proof commitment for the same key. The beacon accepts it while
-  `CommitInfo::agg_open`: proven at most `L_agg` slots ago, not yet aggregated, `ProofBackend::is_aggregate` (every
-  proof a group head or reference), verified exactly like leaf proofs; it then sets `aggregated` / `agg_root`
+  `CommitInfo::agg_open`: proven at most `L_agg` slots ago, not yet aggregated, `ProofBackend::is_aggregate` (at
+  least one aggregate head; every proof a group head, a reference, or a non-advancing `Native` slot, which has no
+  STARK), verified exactly like leaf proofs; it then sets `aggregated` / `agg_root`
   and changes nothing else. A missing aggregate never rolls anything back. Settled commitments keep their
   InputRefs (and their entry) while the window is open, since the aggregate verifies against them; a
   commitment whose InputRefs are gone is rejected, never a panic. SimNet: `stencil-agg-deferred` (aggregators
@@ -347,6 +368,54 @@ Details: `docs/zk/aggregation.md` §Native batch leaves.
   gossips aggregates with a flipped byte and replays the plain proof commitment as an "upgrade": none reaches
   the chain). Mutation-checked: without the `is_aggregate` check the replay is accepted; clearing InputRefs at
   settlement as before leaves no aggregate on chain.
+  **One-member aggregates (2026-12-01):** the aggregator's `aggregate_batch` groups from one advancing slot (its
+  layer-1 proof is the aggregate, verified by the owner tree's size-1 node; `parse_group_head_min`), inline
+  proving keeps plain leaves for a lone slot. Found on the devnet: with zone slot = beacon slot (or a zone
+  waiting for its neighbours' borders) a commitment has one advancing slot plus `Native` ones, and every
+  "aggregate" was a re-proved plain leaf that the beacon rightly rejected. SimNet `stencil-agg-deferred` now runs
+  zone 0 at 16-tick slots and checks that every zone gets aggregates; `aggregates_verify_across_independently_
+  built_trees` covers 1, 2 and 3 members.
+  **Devnet findings (2026-12-01, heat 32², 4 validator aggregators, J101):** (1) the owner tree was built under
+  the backend's map lock while running rayon-parallel work; a prover-pool thread waiting in it stole another
+  aggregate job that asked for the tree, and the node's pool deadlocked (no proofs, every leaf job dropped).
+  Trees are now built outside the lock (first insert wins). (2) Every aggregator aggregated every commitment
+  and starved the leaf proofs a commitment needs within `L` (4 rollbacks in 4 minutes): native nodes now run
+  aggregates on a pool of their own (`UMIS_AGG_THREADS`, default 2), an aggregator runs one aggregate at a
+  time, and one full node owns each commitment (rank 0 by `keccak(zone, slot, node)`); the others are
+  fallbacks from the middle of the window (`agg_lag/2 + r − 1` slots). (3) **Canonical aggregate
+  encoding** (`verify_canonical`, both aggregating backends): P3R's proof bundle carries a copy of its common
+  data the verifier does not read, so flipping its bytes still verified; a body must now re-encode to itself
+  with that copy replaced by the representative's. Test `aggregate_encodings_are_canonical` (flips every 251st
+  and the last 64 bytes; mutation-checked).
+- **INV-STENCIL-AGG-5 (pruned archive, 2026-12-01):** once a commitment's aggregate is in a final block, every
+  node (`NodeConfig::prune_aggregated`, default on) replaces the proofs of the archived proof commitment that
+  first proved it by the aggregate's (`Node::prune_aggregated_proofs`, `BeaconChain::substitute_proofs`): the
+  block hash covers only the proof commitment (`proofs_root` over `pc.address()`), so nothing else changes.
+  `check_proof_commitment` accepts proofs that do not match their leaves' committed `proof_address` only if the
+  envelope's proofs are, as a whole, an aggregate (`is_aggregate`); each is still verified against its leaf's
+  statement, and a substituted aggregate's prover is not re-checked for membership (it was where the aggregate
+  was included). Soundness rests on that verification, not on the addresses, so syncing nodes check the archive
+  as before. Per aggregated LBM 32² slot the archive keeps the aggregate (twice: original and upgrade block)
+  instead of the leaf plus the aggregate. SimNet `stencil-agg-deferred`: 68 archived commitments pruned
+  in 20 slots (71 MB over all nodes when every commitment has four advancing slots; 3.2 MB in the final
+  scenario shape, where most slots wait for borders and are `Native`); a node joining after 20 slots syncs from genesis through them
+  and agrees; on a real pruned envelope (with its block's zone commitments applied) the archived form passes,
+  a flipped aggregate byte and plain leaf proofs substituted in are rejected. Mutation-checked: rejecting
+  substituted proofs stalls the late node at height 1; accepting them unverified lets the flipped aggregate
+  pass.
+- **INV-STENCIL-AGG-6 (work rewards, 2026-12-01):** genesis `proof_reward` and `agg_reward` (default 0, off;
+  omitted from the genesis JSON then) are issued when a proof commitment is applied: `proof_reward` to the signer
+  of the one that proves a commitment, `agg_reward` to the signer of its aggregate (`BeaconState::issued` counts
+  them). The recipient is `pc.signer`, covered by the block hash, never a prover read from the proof bytes, which
+  a pruned archive replaces (AGG-5): a syncing node computes the same balances. SimNet `stencil-agg-deferred` runs
+  with 3 / 2: `issued` equals the rewards the included proof commitments earn, an aggregator holds its reward,
+  and the late syncer agrees on the state. Mutation-checked: not counting `issued` fails the run.
+  The amounts are an economics decision (owner); nothing enables them by default. **Open before enabling
+  `agg_reward`:** an aggregate does not bind its aggregator (the recursive proof's statement is the leaves'),
+  so any full node can re-sign a gossiped aggregate as its own proof commitment and race for the reward; bind
+  the aggregator into the aggregate (e.g. a public input) or pay by a commit-reveal. Leaf proofs bind their
+  prover (`identifies_prover`), but the reward goes to the proof commitment's signer, so the same applies to
+  `proof_reward` between the provers of one zone.
 - Genesis: `stark_config_id = koalabear-agg` (P100 single leaves, J101 aggregates) or `koalabear-agg-test`.
 - Tests: `umis-agg/tests/native.rs`, `tests/stencil_backend.rs`, `src/stencil.rs`; SimNet `stencil-agg`,
   `stencil-agg-lbm`, `stencil-agg-junk`.

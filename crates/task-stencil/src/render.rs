@@ -38,6 +38,22 @@ pub fn rgb(rule: &RuleId, w: &Grid, scale: usize) -> (usize, usize, Vec<u8>) {
             let lo = *wall as f32;
             w.data.iter().map(|v| ramp(((*v as f32 - lo) / (60_000.0 - lo)).sqrt())).collect()
         }
+        RuleId::Shallow => {
+            // depth: troughs blue, crests white over a sea blue
+            let one = umis_stencil::shallow::U as f32;
+            w.data
+                .chunks_exact(5)
+                .map(|c| {
+                    let d = ((c[0] as f32 - one) / one * 8.0).clamp(-1.0, 1.0);
+                    let k = |a: f32| a.clamp(0.0, 255.0) as u8;
+                    if d >= 0.0 {
+                        [k(20.0 + 235.0 * d), k(60.0 + 195.0 * d), k(140.0 + 115.0 * d)]
+                    } else {
+                        [k(20.0 + 20.0 * d), k(60.0 + 60.0 * d), k(140.0 + 80.0 * d)]
+                    }
+                })
+                .collect()
+        }
         RuleId::GrayScott { .. } => {
             // catalyst v as a colour ramp (u is mostly its complement)
             let one = umis_stencil::grayscott::U as f32;
@@ -108,6 +124,13 @@ pub fn summary(rule: &RuleId, w: &Grid) -> String {
         RuleId::Heat { .. } => {
             let mean = w.data.iter().map(|v| *v as f64).sum::<f64>() / w.data.len() as f64;
             format!("mean temperature {mean:.0}")
+        }
+        RuleId::Shallow => {
+            let one = umis_stencil::shallow::U as f64;
+            let n = (w.data.len() / 5) as f64;
+            let mass: f64 = w.data.chunks_exact(5).map(|c| c[0] as f64).sum::<f64>() / one / n;
+            let peak = w.data.chunks_exact(5).map(|c| c[0]).max().unwrap_or(0) as f64 / one;
+            format!("mean depth {mass:.6}, highest {peak:.4}")
         }
         RuleId::GrayScott { .. } => {
             let one = umis_stencil::grayscott::U as f64;

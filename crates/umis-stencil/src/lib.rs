@@ -33,6 +33,9 @@ pub mod lbm;
 mod lbm_tests;
 pub mod life;
 pub mod poseidon;
+pub mod shallow;
+#[cfg(test)]
+mod shallow_tests;
 #[cfg(test)]
 mod tests;
 

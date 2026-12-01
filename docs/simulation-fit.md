@@ -69,7 +69,7 @@ a few natural helper columns; every row also pays fixed-point rounding range che
 | Burgers equation | simplest nonlinear flow, shocks | 2 (`u·∂u/∂x`) | easy | first nonlinear fluid toy |
 | Reaction–diffusion (Gray–Scott) | chemical patterns (spots, stripes) | 2 with a helper `w = v²` (3 without) | easy, visually rich; **built** (toy 4) | two values per cell |
 | **Lattice Boltzmann (D2Q9, BGK)** | fluids (incompressible flow, vortices) | 3–4: the equilibrium is quadratic in velocity times density ([1](https://arxiv.org/pdf/1501.00515), [2](https://arxiv.org/pdf/2212.06124), [Dellar](https://people.maths.ox.ac.uk/dellar/papers/DSFD04reprint.pdf)); `u = m/ρ` is one division via a helper | **best fluid candidate** | purely local (stream + collide), 9 values per cell, standard method; reproduces Navier–Stokes at second order ([2](https://arxiv.org/pdf/2212.06124)) |
-| Shallow water | waves, floods, tides | 3 (division by depth `h` via a helper) | good | 3 values per cell |
+| Shallow water | waves, floods, tides | 2 (division by depth `h` via a helper) | good; **built** (toy 5) | 5 values per cell (depth, momentum, velocity) |
 | Compressible Euler (finite volume) | gas dynamics, shocks | 3–4, plus sqrt (sound speed) and min/max (limiters) | medium | sqrt and limiters need range checks |
 | Incompressible Navier–Stokes (projection) | water, smoke | low degree, but a **global pressure solve** | poor | prefer lattice Boltzmann or artificial compressibility (local) |
 | Particles: molecular dynamics, SPH | atoms, granular, splashes | 2–3 with helpers (use `r²`, inverses) | hard | particles move between cells, needing lookups |
@@ -84,6 +84,9 @@ a few natural helper columns; every row also pays fixed-point rounding range che
 4. **Lattice Boltzmann D2Q9** (done, `lbm`): 9 values per cell, divisions by constants (staged so every
    integer stays far below `p`), exact mass conservation; the first real fluid. Shear layers roll up into
    vortices.
+
+5. **Shallow water** (built 2026-12-01, `shallow`): division by a *variable* (the depth), kept exact with a
+   remainder helper `0 ≤ r < h`; the depth in flux form so mass is conserved exactly. Drops spread as rings.
 
 How to run them and what they cost: `docs/stencil.md`.
 

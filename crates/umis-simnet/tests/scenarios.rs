@@ -185,3 +185,15 @@ fn stencil_gs() {
 fn stencil_gs_stark() {
     ok("stencil-gs-stark", 20);
 }
+
+// Shallow water (toy 5).
+#[test]
+fn stencil_sw() {
+    ok("stencil-sw", 30);
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only")]
+fn stencil_sw_stark() {
+    ok("stencil-sw-stark", 20);
+}

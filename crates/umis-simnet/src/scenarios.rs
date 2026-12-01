@@ -55,6 +55,8 @@ pub enum Scenario {
     StencilAggDeferredJunk,
     StencilGs,
     StencilGsStark,
+    StencilSw,
+    StencilSwStark,
 }
 
 /// The Game of Life scenarios (globally exact zones, see `task_life2d`).
@@ -75,7 +77,7 @@ pub const LIFE: [&str; 13] = [
 ];
 
 /// The generic local-rule scenarios (`task-stencil`).
-pub const STENCIL: [&str; 13] = [
+pub const STENCIL: [&str; 15] = [
     "stencil-life",
     "stencil-heat",
     "stencil-lbm",
@@ -89,6 +91,8 @@ pub const STENCIL: [&str; 13] = [
     "stencil-agg-deferred-junk",
     "stencil-gs",
     "stencil-gs-stark",
+    "stencil-sw",
+    "stencil-sw-stark",
 ];
 
 pub const ALL: [&str; 14] = [
@@ -152,6 +156,8 @@ impl std::str::FromStr for Scenario {
             "stencil-agg-deferred-junk" => Scenario::StencilAggDeferredJunk,
             "stencil-gs" => Scenario::StencilGs,
             "stencil-gs-stark" => Scenario::StencilGsStark,
+            "stencil-sw" => Scenario::StencilSw,
+            "stencil-sw-stark" => Scenario::StencilSwStark,
             _ => return Err(format!("unknown scenario {s}")),
         })
     }
@@ -215,6 +221,13 @@ pub fn run(s: Scenario, seed: u64, slots: u64) -> Outcome {
             2,
             "a multi-slot proof",
         ),
+        // Shallow water (toy 5).
+        Scenario::StencilSw => stencil_checked(basic(SimConfig::stencil(seed, "shallow"), slots.max(30))),
+        Scenario::StencilSwStark => carries(
+            stencil_checked(stark(SimConfig::stencil(seed, "shallow"), slots.clamp(20, 40))),
+            2,
+            "a multi-slot proof",
+        ),
         // Commitments' advancing slots share one multi-slot proof (tag 2, INV-STENCIL-TASK-3).
         Scenario::StencilLifeStark => carries(
             stencil_checked(stark(SimConfig::stencil(seed, "life"), slots.clamp(20, 40))),
@@ -246,6 +259,8 @@ pub fn run(s: Scenario, seed: u64, slots: u64) -> Outcome {
             let mut cfg = SimConfig::stencil(seed, "heat");
             cfg.stark_config = Some("koalabear-agg-test".into());
             cfg.agg_lag = 8;
+            cfg.proof_reward = 3;
+            cfg.agg_reward = 2;
             agg_deferred(cfg, slots.clamp(20, 40), s == Scenario::StencilAggDeferredJunk)
         }
         Scenario::StencilAggJunk => {
@@ -313,6 +328,9 @@ fn agg_deferred(cfg: SimConfig, slots: u64, junk: bool) -> Outcome {
     cfg.proof_backend = task_water3d::air::BACKEND_ID.into();
     cfg.proof_lag = 1;
     cfg.members_per_zone = 4;
+    // Zone 0's slot is a whole beacon slot, so its commitments cover one zone slot each: their
+    // aggregates are single layer-1 proofs (the devnet's shape); the other zones cover four.
+    cfg.slot_ticks = vec![16, 4, 4, 4];
     let mut sim = Sim::new(cfg);
     sim.net.prove_delay_ms = 300;
     if junk {
@@ -325,19 +343,49 @@ fn agg_deferred(cfg: SimConfig, slots: u64, junk: bool) -> Outcome {
             n.node.cfg.agg_min_age = 4;
         }
     }
-    sim.run_to_slot(slots);
-    let mut report = oracle::check(&sim, 4, slots.saturating_sub(2), 4);
+    // INV-STENCIL-AGG-5 negative checks, as soon as a pruned envelope's parent state is kept.
+    let mut negative = Vec::new();
+    let mut negative_checked = false;
+    for s in 1..=slots {
+        sim.run_to_slot(s);
+        if !junk
+            && !negative_checked
+            && let Some(v) = check_pruned_envelope(&sim)
+        {
+            negative = v;
+            negative_checked = true;
+        }
+    }
+    // INV-STENCIL-AGG-5: a node joining now syncs from genesis through the pruned archive
+    // (leaf proofs replaced by aggregates) and must agree with everyone.
+    let late = (!junk).then(|| sim.add_node("late-syncer"));
+    let end = if junk { slots } else { slots + 8 };
+    sim.run_to_slot(end);
+    let mut report = oracle::check(&sim, 4, end.saturating_sub(2), 4);
+    report.violations.extend(negative);
     let a = sim.node(sim.archive);
     let head = a.chain.head_state().clone();
     if !head.rollback_log.is_empty() {
         report.violations.push(format!("{} rollbacks with deferred aggregation", head.rollback_log.len()));
     }
     let agg = task_life2d::air::ProofTag::AggHead as u8;
-    let (mut plain, mut aggs, mut early) = (BTreeSet::new(), 0, 0);
+    // An archived envelope whose leaf proofs were replaced by the aggregate's.
+    let pruned = |pce: &umis_protocol::types::ProofCommitEnvelope| {
+        pce.leaves.iter().zip(&pce.proofs).any(|(l, p)| l.proof_address != sim.ctx.proof_address(p))
+    };
+    let (mut plain, mut aggs, mut early, mut n_pruned) = (BTreeSet::new(), 0, 0, 0);
     for b in a.chain.canonical().filter_map(|e| e.block.as_ref()) {
         for pce in &b.body.proof_commitments {
             let key = (pce.pc.zone, pce.pc.beacon_slot);
-            if pce.proofs.iter().any(|p| p.first() == Some(&agg)) {
+            if pruned(pce) {
+                n_pruned += 1;
+                if !pce.proofs.iter().any(|p| p.first() == Some(&agg)) {
+                    report.violations.push(format!("pruned leaf proofs of {key:?} are not an aggregate"));
+                }
+                if !plain.insert(key) {
+                    report.violations.push(format!("plain leaf proofs accepted twice for {key:?}"));
+                }
+            } else if pce.proofs.iter().any(|p| p.first() == Some(&agg)) {
                 aggs += 1;
                 if !plain.contains(&key) {
                     early += 1;
@@ -353,11 +401,74 @@ fn agg_deferred(cfg: SimConfig, slots: u64, junk: bool) -> Outcome {
     if aggs == 0 {
         report.violations.push("no aggregate reached the chain".into());
     }
+    // Every zone, single-slot commitments included, got aggregates (as upgrades or pruned in).
+    let agg_zones: BTreeSet<u32> = a
+        .chain
+        .canonical()
+        .filter_map(|e| e.block.as_ref())
+        .flat_map(|b| &b.body.proof_commitments)
+        .filter(|p| p.proofs.iter().any(|x| x.first() == Some(&agg)))
+        .map(|p| p.pc.zone)
+        .collect();
+    if !junk && agg_zones.len() < head.zones.len() {
+        report.violations.push(format!("aggregates only for zones {agg_zones:?}"));
+    }
+    // INV-STENCIL-AGG-6: every included proof commitment issued its reward to its signer, the
+    // first for a commitment `proof_reward`, a later one (its aggregate) `agg_reward`.
+    let (pr, ar) = (sim.ctx.p.proof_reward, sim.ctx.p.agg_reward);
+    let mut seen = BTreeSet::new();
+    let mut expected: BTreeMap<umis_core::NodeId, u64> = BTreeMap::new();
+    for b in a.chain.canonical().filter_map(|e| e.block.as_ref()) {
+        for pce in &b.body.proof_commitments {
+            let r = if seen.insert((pce.pc.zone, pce.pc.beacon_slot)) { pr } else { ar };
+            *expected.entry(pce.pc.signer).or_default() += r;
+        }
+    }
+    let total: u64 = expected.values().sum();
+    if head.issued != total {
+        report.violations.push(format!("issued {} but the included proof commitments earn {total}", head.issued));
+    }
+    let agg_signers: BTreeSet<_> = a
+        .chain
+        .canonical()
+        .filter_map(|e| e.block.as_ref())
+        .flat_map(|b| &b.body.proof_commitments)
+        .filter(|p| p.proofs.iter().any(|x| x.first() == Some(&agg)) && !pruned(p))
+        .map(|p| p.pc.signer)
+        .collect();
+    if ar > 0 && agg_signers.iter().all(|n| head.balances.get(n).copied().unwrap_or(0) < ar) {
+        report.violations.push("no aggregator holds an aggregation reward".into());
+    }
     if early > 0 {
         report.violations.push(format!("{early} aggregates without earlier plain leaf proofs (members aggregated)"));
     }
+    let saved: u64 = sim.net.nodes.iter().map(|n| n.node.stats.proof_bytes_pruned).sum();
     if std::env::var("UMIS_AGG_STATS").is_ok() {
-        eprintln!("commitments with plain proofs {}, aggregates on chain {aggs}", plain.len());
+        eprintln!(
+            "commitments with plain proofs {}, aggregates on chain {aggs}, pruned in the archive {n_pruned}, \
+             {saved} bytes saved over all nodes",
+            plain.len()
+        );
+    }
+    if let Some(l) = late {
+        if n_pruned == 0 || saved == 0 {
+            report.violations.push("no archived leaf proofs were pruned".into());
+        }
+        let n = sim.node(l);
+        let mut synced = n.chain.canonical().filter_map(|e| e.block.as_ref()).flat_map(|b| &b.body.proof_commitments);
+        if !synced.any(pruned) {
+            report.violations.push("the late node synced no pruned block".into());
+        }
+        if !negative_checked {
+            report.violations.push("no pruned envelope with a kept parent state to check".into());
+        }
+        if n.chain.head().height + 2 < a.chain.head().height {
+            report.violations.push(format!(
+                "the late node is behind: {} vs {}",
+                n.chain.head().height,
+                a.chain.head().height
+            ));
+        }
     }
     let made: u64 = sim.net.nodes.iter().map(|n| n.node.stats.aggregates_made).sum();
     if made == 0 {
@@ -365,6 +476,54 @@ fn agg_deferred(cfg: SimConfig, slots: u64, junk: bool) -> Outcome {
     }
     let _ = stencil_checked;
     finish(sim, report)
+}
+
+/// INV-STENCIL-AGG-5 negative checks on the archive's first pruned envelope whose block's
+/// parent state is still kept (`None` until there is one): as archived it passes; a flipped
+/// aggregate byte, or substituted proofs that are no aggregate (a plain leaf proof of another
+/// commitment), are rejected.
+fn check_pruned_envelope(sim: &Sim) -> Option<Vec<String>> {
+    let a = sim.node(sim.archive);
+    let agg = task_life2d::air::ProofTag::AggHead as u8;
+    let pruned = |pce: &umis_protocol::types::ProofCommitEnvelope| {
+        pce.leaves.iter().zip(&pce.proofs).any(|(l, p)| l.proof_address != sim.ctx.proof_address(p))
+    };
+    let blocks = || a.chain.canonical().filter_map(|e| e.block.as_ref());
+    let plain = blocks()
+        .flat_map(|b| &b.body.proof_commitments)
+        .find(|p| !pruned(p) && p.proofs.iter().all(|x| x.first() != Some(&agg)))?
+        .proofs[0]
+        .clone();
+    for e in a.chain.canonical() {
+        let (Some(b), Some(parent)) = (e.block.as_ref(), a.chain.get(&e.parent)) else { continue };
+        for pce in b.body.proof_commitments.iter().filter(|p| pruned(p)) {
+            let Some(st) = parent.state.as_ref() else { continue };
+            // The block's own zone commitments come first (their proofs may share the block).
+            let view = umis_protocol::beacon::BranchView { chain: &a.chain, tip: e.parent };
+            let zcs: Vec<_> = b.body.zone_commitments.iter().collect();
+            let st = st.with_zone_commitments(&sim.ctx, &view, b.slot(), &zcs);
+            let check =
+                |p: &umis_protocol::types::ProofCommitEnvelope| st.check_proof_commitment(&sim.ctx, &view, b.slot(), p);
+            let mut v = Vec::new();
+            if let Err(r) = check(pce) {
+                v.push(format!("an archived pruned envelope fails its check: {}", r.0));
+            }
+            let mut flipped = pce.clone();
+            let head = flipped.proofs.iter_mut().find(|p| p.first() == Some(&agg)).expect("aggregate head");
+            let mid = head.len() / 2;
+            head[mid] ^= 1;
+            if check(&flipped).is_ok() {
+                v.push("a pruned envelope with a corrupted aggregate passes".into());
+            }
+            let mut swapped = pce.clone();
+            swapped.proofs = vec![plain.clone(); swapped.proofs.len()];
+            if check(&swapped).is_ok() {
+                v.push("a pruned envelope with non-aggregate proofs passes".into());
+            }
+            return Some(v);
+        }
+    }
+    None
 }
 
 /// Every stencil zone's committed state decodes and has advanced at least 5 generations (the
