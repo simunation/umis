@@ -282,6 +282,24 @@ impl BeaconChain {
         InsertOutcome { new_head: true, reorg }
     }
 
+    /// INV-STENCIL-AGG-5: replaces the proofs of proof commitment `index` in block `hash` by
+    /// `proofs` (an aggregate of the same statements). The block hash covers only the
+    /// proof commitment (`proofs_root`), so it is unchanged; returns the bytes saved.
+    pub fn substitute_proofs(&mut self, hash: &Hash, index: usize, proofs: Vec<crate::types::Bytes>) -> usize {
+        let Some(e) = self.entries.get_mut(hash) else { return 0 };
+        let Some(b) = e.block.as_ref() else { return 0 };
+        let Some(pce) = b.body.proof_commitments.get(index) else { return 0 };
+        if pce.proofs.len() != proofs.len() {
+            return 0;
+        }
+        let old: usize = pce.proofs.iter().map(Vec::len).sum();
+        let new: usize = proofs.iter().map(Vec::len).sum();
+        let mut block = (**b).clone();
+        block.body.proof_commitments[index].proofs = proofs;
+        e.block = Some(Arc::new(block));
+        old.saturating_sub(new)
+    }
+
     /// Drops states (and side blocks) older than `keep_slots` before the
     /// finalized block; canonical entries stay as hash links, with their
     /// blocks if `keep_blocks` (to serve syncing peers).

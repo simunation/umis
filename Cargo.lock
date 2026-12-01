@@ -5898,6 +5898,7 @@ dependencies = [
  "p3-recursion",
  "p3-uni-stark",
  "postcard",
+ "rayon",
  "task-life2d",
  "task-stencil",
  "umis-core",

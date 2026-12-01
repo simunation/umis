@@ -19,7 +19,7 @@ use p3_circuit_prover::BatchStarkProof;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use task_life2d::air::digest::{DigestShape, public_values};
-use task_life2d::air::{Life2dStark, ProofTag, Shape, group_head, group_ref, parse_group_head};
+use task_life2d::air::{Life2dStark, ProofTag, Shape, group_head, group_ref, parse_group_head_min};
 use task_life2d::board::Board;
 use umis_core::records::TransitionStatement;
 use umis_core::{Hash, NodeId, SecretKey, SegRecord};
@@ -96,6 +96,31 @@ impl Tree {
     }
 }
 
+/// Verifies aggregate `body` against `statement` with representative `rep`'s verifier and
+/// requires its **canonical encoding**: P3R's proof bundle carries metadata the verifier does not
+/// read (its trailing `stark_common` copy), so flipping those bytes still verified and the same
+/// aggregate had many encodings (found by the junk-aggregate scenario, 2026-12-01). The body must
+/// re-encode to itself with that copy replaced by the representative's (identical for honest
+/// proofs of one circuit).
+pub(crate) fn verify_canonical(
+    rep: &crate::Recursive,
+    body: &[u8],
+    statement: &[crate::Val],
+) -> Result<(), ProofError> {
+    let proof: BatchStarkProof<crate::AggConfig> =
+        postcard::from_bytes(body).map_err(|e| ProofError::Malformed(e.to_string()))?;
+    rep.verifier.verify(&proof, statement).map_err(|e| ProofError::Invalid(format!("aggregate: {e:?}")))?;
+    let rep_bytes = postcard::to_allocvec(&rep.out.0).map_err(|e| ProofError::Malformed(e.to_string()))?;
+    let rep_copy: BatchStarkProof<crate::AggConfig> =
+        postcard::from_bytes(&rep_bytes).map_err(|e| ProofError::Malformed(e.to_string()))?;
+    let mut canon = proof;
+    canon.stark_common = rep_copy.stark_common;
+    if postcard::to_allocvec(&canon).map_err(|e| ProofError::Malformed(e.to_string()))? != body {
+        return Err(ProofError::Invalid("aggregate: non-canonical encoding".into()));
+    }
+    Ok(())
+}
+
 /// Group proof format shared by the aggregating backends (life2d's tags; they do not collide
 /// with any task's plain proof tags).
 pub(crate) fn group_proofs(members: &[Hash], body: &[u8]) -> Vec<Vec<u8>> {
@@ -111,7 +136,9 @@ pub(crate) fn group_members<'a>(
     head: usize,
 ) -> Result<(Vec<usize>, &'a [u8]), ProofError> {
     let bad = |m: &str| Err(ProofError::Invalid(m.into()));
-    let (members, body) = parse_group_head(ProofTag::AggHead, MAX_AGG, items[head].2)?;
+    // A one-member aggregate (its layer-1 proof) is a group too: the aggregator role proves
+    // commitments with a single advancing slot (INV-STENCIL-AGG-4).
+    let (members, body) = parse_group_head_min(ProofTag::AggHead, 1, MAX_AGG, items[head].2)?;
     if items[head].0.address() != members[0] {
         return bad("aggregate head is not its own first member");
     }
@@ -182,15 +209,14 @@ impl LifeAggBackend {
         }
     }
 
+    /// Built outside the map lock, as `StencilAggBackend::tree` (a held lock across the
+    /// rayon-parallel build can deadlock a prover pool); the first insert wins.
     fn tree(&self, shape: Shape) -> Result<Arc<Tree>, String> {
-        // Built outside the map lock is not worth it: a tree is built once per shape.
-        let mut t = self.trees.lock().expect("trees");
-        if let Some(tree) = t.get(&shape) {
+        if let Some(tree) = self.trees.lock().expect("trees").get(&shape) {
             return Ok(tree.clone());
         }
         let tree = Arc::new(Tree::new(self.p, shape)?);
-        t.insert(shape, tree.clone());
-        Ok(tree)
+        Ok(self.trees.lock().expect("trees").entry(shape).or_insert(tree).clone())
     }
 
     /// The aggregate over the advancing claims `(E, absent)` of one shape.
@@ -227,11 +253,9 @@ impl LifeAggBackend {
             statement.extend(public_values(&DigestShape::new(c.shape), &c.ext, &c.absent, &c.x_out));
         }
         let shape = shape.expect("≥ 2 members");
-        let proof: BatchStarkProof<crate::AggConfig> =
-            postcard::from_bytes(body).map_err(|e| ProofError::Malformed(e.to_string()))?;
         let tree = self.tree(shape).map_err(ProofError::Invalid)?;
         let node = tree.agg.node(idx.len()).map_err(ProofError::Invalid)?;
-        node.rep.verifier.verify(&proof, &statement).map_err(|e| ProofError::Invalid(format!("aggregate: {e:?}")))?;
+        verify_canonical(&node.rep, body, &statement)?;
         Ok(idx)
     }
 }

@@ -15,10 +15,9 @@
 //! member count) from a boundary-filled leaf; proofs made with another node's tree verify
 //! (INV-STENCIL-AGG-3).
 
-use crate::backend::{AggTree, MAX_AGG, group_members, group_proofs, verify_group_with};
+use crate::backend::{AggTree, MAX_AGG, group_members, group_proofs, verify_canonical, verify_group_with};
 use crate::native::{NativeLayer1, NativeRelation};
 use crate::{AggParams, Recursive};
-use p3_circuit_prover::BatchStarkProof;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use task_stencil::air::{LeafKey, StencilStark};
@@ -107,22 +106,58 @@ impl StencilAggBackend {
         }
     }
 
+    /// The owner tree of `key`, built on first use **outside** the map lock: building runs
+    /// rayon-parallel work, and a pool thread waiting in it can steal another proof job that
+    /// asks for a tree; under a held (non-reentrant) lock that deadlocked the node's prover pool
+    /// (devnet, 2026-12-01). Two concurrent first uses may both build; the first insert wins.
     fn tree(&self, key: LeafKey) -> Result<Arc<Tree>, String> {
-        let mut t = self.trees.lock().expect("trees");
-        if let Some(tree) = t.get(&key) {
+        if let Some(tree) = self.trees.lock().expect("trees").get(&key) {
             return Ok(tree.clone());
         }
         let tree = Arc::new(Tree::new(self.p, key)?);
-        t.insert(key, tree.clone());
-        Ok(tree)
+        Ok(self.trees.lock().expect("trees").entry(key).or_insert(tree).clone())
     }
 
     /// The aggregate over the advancing extended boards of one relation.
     fn aggregate(&self, key: LeafKey, exts: &[Grid]) -> Result<Vec<u8>, String> {
         let tree = self.tree(key)?;
-        let parts: Vec<Recursive> = exts.iter().map(|e| tree.layer1(e)).collect::<Result<_, _>>()?;
-        let top = tree.agg.fold(&parts)?;
+        let mut parts: Vec<Recursive> = exts.iter().map(|e| tree.layer1(e)).collect::<Result<_, _>>()?;
+        // One member: its layer-1 proof is the aggregate (verified by the tree's size-1 node).
+        let top = if parts.len() == 1 { parts.remove(0) } else { tree.agg.fold(&parts)? };
         postcard::to_allocvec(&top.out.0).map_err(|e| e.to_string())
+    }
+
+    /// Advancing slots of one relation in aggregates of up to [`MAX_AGG`] members, at least
+    /// `min` (others, and claims that do not advance, get plain leaves).
+    fn group(
+        &self,
+        items: &[(&TransitionStatement, Witness<'_>)],
+        key: &SecretKey,
+        min: usize,
+    ) -> Result<Vec<Vec<u8>>, ProofError> {
+        let mut out: Vec<Option<Vec<u8>>> = vec![None; items.len()];
+        let mut adv: Vec<(usize, LeafKey, Grid)> = Vec::new();
+        for (i, (stmt, w)) in items.iter().enumerate() {
+            match self.inner.advance_claim(stmt, w)? {
+                Some((k, ext)) => adv.push((i, k, ext)),
+                None => out[i] = Some(self.inner.prove(stmt, w, key)?),
+            }
+        }
+        let aggregable = adv.len() >= min && adv.iter().all(|a| a.1 == adv[0].1);
+        for part in adv.chunks(if aggregable { MAX_AGG } else { 1 }) {
+            if part.len() < min {
+                let (s, w) = &items[part[0].0];
+                out[part[0].0] = Some(self.inner.prove(s, w, key)?);
+                continue;
+            }
+            let exts: Vec<Grid> = part.iter().map(|a| a.2.clone()).collect();
+            let body = self.aggregate(part[0].1, &exts).map_err(ProofError::Prover)?;
+            let members: Vec<Hash> = part.iter().map(|a| items[a.0].0.address()).collect();
+            for (a, proof) in part.iter().zip(group_proofs(&members, &body)) {
+                out[a.0] = Some(proof);
+            }
+        }
+        Ok(out.into_iter().map(|p| p.expect("every item")).collect())
     }
 
     /// Verifies an aggregate head and its references (INV-STENCIL-AGG-1, -2); returns the item
@@ -148,10 +183,8 @@ impl StencilAggBackend {
         }
         let key = key.expect("≥ 2 members");
         let tree = self.tree(key).map_err(ProofError::Invalid)?;
-        let proof: BatchStarkProof<crate::AggConfig> =
-            postcard::from_bytes(body).map_err(|e| ProofError::Malformed(e.to_string()))?;
         let node = tree.agg.node(idx.len()).map_err(ProofError::Invalid)?;
-        node.rep.verifier.verify(&proof, &statement).map_err(|e| ProofError::Invalid(format!("aggregate: {e:?}")))?;
+        verify_canonical(&node.rep, body, &statement)?;
         Ok(idx)
     }
 }
@@ -189,46 +222,31 @@ impl ProofBackend for StencilAggBackend {
         if self.deferred {
             return self.inner.prove_batch(items, key);
         }
-        self.aggregate_batch(items, key)
+        // Inline (within L): a lone advancing slot keeps its fast plain leaf.
+        self.group(items, key, 2)
     }
 
     fn is_aggregate(&self, task_id: &str, proofs: &[&[u8]]) -> bool {
-        // Every proof is a part of an aggregate group (heads and references), at least one head.
+        // At least one aggregate head; every other proof a part of an aggregate group (head or
+        // reference) or a slot that does not advance (`Native`: checked natively, no STARK). A
+        // zone waiting for its neighbours' borders has such slots in most commitments.
+        use task_life2d::air::ProofTag;
         let tag = |p: &[u8]| p.first().copied();
-        let (head, r#ref) = (task_life2d::air::ProofTag::AggHead as u8, task_life2d::air::ProofTag::AggRef as u8);
+        let (head, r#ref, native) = (ProofTag::AggHead as u8, ProofTag::AggRef as u8, ProofTag::Native as u8);
         task_id == TASK_ID
             && proofs.iter().any(|p| tag(p) == Some(head))
-            && proofs.iter().all(|p| matches!(tag(p), Some(t) if t == head || t == r#ref))
+            && proofs.iter().all(|p| matches!(tag(p), Some(t) if t == head || t == r#ref || t == native))
     }
 
+    /// The aggregator role (INV-STENCIL-AGG-4): every advancing slot goes into an aggregate,
+    /// a lone one too (its layer-1 proof, smaller than an LBM leaf; a commitment of one zone slot
+    /// could otherwise never be aggregated).
     fn aggregate_batch(
         &self,
         items: &[(&TransitionStatement, Witness<'_>)],
         key: &SecretKey,
     ) -> Result<Vec<Vec<u8>>, ProofError> {
-        let mut out: Vec<Option<Vec<u8>>> = vec![None; items.len()];
-        let mut adv: Vec<(usize, LeafKey, Grid)> = Vec::new();
-        for (i, (stmt, w)) in items.iter().enumerate() {
-            match self.inner.advance_claim(stmt, w)? {
-                Some((k, ext)) => adv.push((i, k, ext)),
-                None => out[i] = Some(self.inner.prove(stmt, w, key)?),
-            }
-        }
-        let aggregable = adv.len() >= 2 && adv.iter().all(|a| a.1 == adv[0].1);
-        for part in adv.chunks(if aggregable { MAX_AGG } else { 1 }) {
-            if part.len() == 1 {
-                let (s, w) = &items[part[0].0];
-                out[part[0].0] = Some(self.inner.prove(s, w, key)?);
-                continue;
-            }
-            let exts: Vec<Grid> = part.iter().map(|a| a.2.clone()).collect();
-            let body = self.aggregate(part[0].1, &exts).map_err(ProofError::Prover)?;
-            let members: Vec<Hash> = part.iter().map(|a| items[a.0].0.address()).collect();
-            for (a, proof) in part.iter().zip(group_proofs(&members, &body)) {
-                out[a.0] = Some(proof);
-            }
-        }
-        Ok(out.into_iter().map(|p| p.expect("every item")).collect())
+        self.group(items, key, 1)
     }
 
     fn verify_group(&self, items: &[(&TransitionStatement, PublicData<'_>, &[u8])]) -> Vec<Result<NodeId, ProofError>> {
@@ -253,8 +271,58 @@ mod tests {
         g
     }
 
+    /// Aggregates have one encoding: an honest body passes [`verify_canonical`] for 1 and 2
+    /// members; a flipped byte (every 251st, and each of the last 64, where the metadata the
+    /// verifier alone ignored sits) is rejected.
+    #[test]
+    fn aggregate_encodings_are_canonical() {
+        let a = StencilAggBackend::from_config_id("koalabear-agg-test").unwrap();
+        let k = key();
+        let batch = k.batch(FriPreset::Test).unwrap();
+        for m in [1u32, 2] {
+            let exts: Vec<Grid> = (0..m).map(|i| ext(i + 7 * m, batch.shape.we)).collect();
+            let body = a.aggregate(k, &exts).unwrap();
+            let statement: Vec<_> = exts
+                .iter()
+                .flat_map(|e| umis_stencil::batch::statement(&batch.shape, e, &e.evolve(&batch.rule, 1)))
+                .collect();
+            let node = a.tree(k).unwrap().agg.node(m as usize).unwrap();
+            verify_canonical(&node.rep, &body, &statement).unwrap_or_else(|e| panic!("m = {m}: {e:?}"));
+            let positions = (0..body.len()).step_by(251).chain(body.len() - 64..body.len());
+            for pos in positions {
+                let mut b = body.clone();
+                b[pos] ^= 1;
+                assert!(verify_canonical(&node.rep, &b, &statement).is_err(), "m = {m}, byte {pos}");
+            }
+        }
+    }
+
+    /// A node's prover pool runs aggregator jobs concurrently: first uses of one owner tree from
+    /// several jobs on a small rayon pool all finish. Smoke test only: at test parameters the
+    /// build is too short for the steal that deadlocked the devnet's J101 pool (with the tree
+    /// built under the map lock this still passes; the devnet run is the evidence).
+    #[test]
+    fn concurrent_first_aggregates_on_a_small_pool_finish() {
+        let backend = Arc::new(StencilAggBackend::from_config_id("koalabear-agg-test").unwrap());
+        let k = key();
+        let we = k.batch(FriPreset::Test).unwrap().shape.we;
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for j in 0..4u32 {
+            let (b, tx) = (backend.clone(), tx.clone());
+            pool.spawn(move || {
+                let r = b.aggregate(k, &[ext(100 + j, we)]);
+                let _ = tx.send(r.map(|p| p.len()));
+            });
+        }
+        for _ in 0..4 {
+            let r = rx.recv_timeout(std::time::Duration::from_secs(600)).expect("an aggregate job hung");
+            assert!(r.unwrap() > 0);
+        }
+    }
+
     /// INV-STENCIL-AGG-3: an aggregate made with one node's owner tree verifies with another
-    /// node's independently built tree, for 2 and 3 members; a wrong statement or another
+    /// node's independently built tree, for 1 (a layer-1 proof), 2 and 3 members; a wrong statement or another
     /// member count's verifier does not.
     #[test]
     fn aggregates_verify_across_independently_built_trees() {
@@ -264,10 +332,10 @@ mod tests {
         );
         let k = key();
         let batch = k.batch(FriPreset::Test).unwrap();
-        for m in [2u32, 3] {
+        for m in [1u32, 2, 3] {
             let exts: Vec<Grid> = (0..m).map(|i| ext(i + 7 * m, batch.shape.we)).collect();
             let body = a.aggregate(k, &exts).unwrap();
-            let proof: BatchStarkProof<crate::AggConfig> = postcard::from_bytes(&body).unwrap();
+            let proof: p3_circuit_prover::BatchStarkProof<crate::AggConfig> = postcard::from_bytes(&body).unwrap();
             let statement: Vec<_> = exts
                 .iter()
                 .flat_map(|e| umis_stencil::batch::statement(&batch.shape, e, &e.evolve(&batch.rule, 1)))
@@ -275,7 +343,11 @@ mod tests {
             let vb = b.tree(k).unwrap().agg.node(m as usize).unwrap();
             vb.rep.verifier.verify(&proof, &statement).unwrap_or_else(|e| panic!("m = {m}: {e:?}"));
             let mut wrong = statement.clone();
-            wrong.swap(0, umis_stencil::batch::N_STATEMENT);
+            if m == 1 {
+                wrong[0] += <umis_stencil::Val as p3_field::PrimeCharacteristicRing>::ONE;
+            } else {
+                wrong.swap(0, umis_stencil::batch::N_STATEMENT);
+            }
             assert!(vb.rep.verifier.verify(&proof, &wrong).is_err(), "m = {m}");
             let other = b.tree(k).unwrap().agg.node(m as usize + 1).unwrap();
             assert!(other.rep.verifier.verify(&proof, &statement).is_err(), "m = {m}");

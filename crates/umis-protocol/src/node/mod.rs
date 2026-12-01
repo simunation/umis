@@ -74,6 +74,9 @@ pub struct NodeConfig {
     /// Beacon slots an aggregator waits after a commitment is proven (to batch work; tests
     /// aggregate after settlement with it).
     pub agg_min_age: u64,
+    /// Replace archived leaf proofs of aggregated, final commitments by the aggregate
+    /// (INV-STENCIL-AGG-5).
+    pub prune_aggregated: bool,
 }
 
 impl NodeConfig {
@@ -90,6 +93,7 @@ impl NodeConfig {
             max_jobs: usize::MAX,
             aggregator: false,
             agg_min_age: 0,
+            prune_aggregated: true,
         }
     }
 }
@@ -239,6 +243,10 @@ pub struct Stats {
     pub jobs_dropped: u64,
     /// Aggregate proof commitments this node built (aggregator role).
     pub aggregates_made: u64,
+    /// Aggregated commitments whose archived leaf proofs this node replaced by the aggregate
+    /// (INV-STENCIL-AGG-5), and the bytes that saved.
+    pub proofs_pruned: u64,
+    pub proof_bytes_pruned: u64,
     /// Shares checked off the event loop (B8), and those that failed.
     pub shares_checked: u64,
     pub shares_bad: u64,
@@ -291,6 +299,10 @@ pub struct Node {
     /// Aggregator jobs in flight: zone, commit slot, its zone commitment, the job.
     agg_jobs: BTreeMap<u64, (ZoneId, u64, ZoneCommitEnvelope, umis_proof::ProveJob)>,
     agg_sent: BTreeSet<(ZoneId, u64)>,
+    /// INV-STENCIL-AGG-5: the first final proof envelope of each recent commitment (block,
+    /// index), and the next final height to scan.
+    prune_originals: BTreeMap<(ZoneId, u64), (Hash, usize)>,
+    prune_scanned: u64,
     subscribed: BTreeSet<Topic>,
     peering: (Vec<ZoneId>, Vec<ZoneId>),
     proposed: BTreeSet<u64>,
@@ -342,6 +354,8 @@ impl Node {
             agg_pool: BTreeMap::new(),
             agg_jobs: BTreeMap::new(),
             agg_sent: BTreeSet::new(),
+            prune_originals: BTreeMap::new(),
+            prune_scanned: 0,
             subscribed: BTreeSet::new(),
             peering: (Vec::new(), Vec::new()),
             proposed: BTreeSet::new(),

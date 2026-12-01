@@ -62,6 +62,12 @@ pub struct Snapshot {
     pub forks: u64,
     pub proved: u64,
     pub jobs_dropped: u64,
+    /// Aggregator role (INV-STENCIL-AGG-4/5): aggregates this node built, head-state
+    /// commitments marked aggregated, archived leaf proofs replaced and the bytes saved.
+    pub aggregates_made: u64,
+    pub commits_aggregated: u64,
+    pub proofs_pruned: u64,
+    pub proof_bytes_pruned: u64,
     pub tx_kinds: BTreeMap<String, usize>,
 }
 
@@ -154,6 +160,10 @@ impl Node {
             forks: self.stats.forks,
             proved: self.stats.proved,
             jobs_dropped: self.stats.jobs_dropped,
+            aggregates_made: self.stats.aggregates_made,
+            commits_aggregated: st.commits.values().flatten().filter(|c| c.aggregated).count() as u64,
+            proofs_pruned: self.stats.proofs_pruned,
+            proof_bytes_pruned: self.stats.proof_bytes_pruned,
             tx_kinds: self.tx_pool.values().fold(BTreeMap::new(), |mut m, (_, t)| {
                 *m.entry(t.tx.kind_name().to_string()).or_default() += 1;
                 m

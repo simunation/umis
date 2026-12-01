@@ -30,7 +30,8 @@ pub struct GenesisArgs {
     /// `--region` genesis zones) or `stencil` (the generic local-rule task, `--rule`).
     #[arg(long, default_value = "water")]
     pub task: String,
-    /// stencil: the local rule, `life`, `heat` or `lbm` (lattice Boltzmann fluid).
+    /// stencil: the local rule, `life`, `heat`, `lbm` (lattice Boltzmann fluid), `grayscott`
+    /// (reaction–diffusion) or `shallow` (2D shallow water).
     #[arg(long, default_value = "lbm")]
     pub rule: String,
     /// Cells per zone axis.
@@ -73,6 +74,12 @@ pub struct GenesisArgs {
     /// committer aggregates inline). Run full nodes with `umis-cli node --aggregator`.
     #[arg(long, default_value_t = 0)]
     pub agg_lag: u64,
+    /// Issued to the signer of each proof commitment that proves a zone commitment (0: none).
+    #[arg(long, default_value_t = 0)]
+    pub proof_reward: u64,
+    /// Issued to the signer of each aggregate that replaces a commitment's leaf proofs (0: none).
+    #[arg(long, default_value_t = 0)]
+    pub agg_reward: u64,
 }
 
 pub fn now_ms() -> u64 {
@@ -98,6 +105,8 @@ pub fn genesis(a: GenesisArgs) -> anyhow::Result<()> {
         params.proof_lag = 1;
     }
     params.agg_lag = a.agg_lag;
+    params.proof_reward = a.proof_reward;
+    params.agg_reward = a.agg_reward;
     let mut g = match a.task.as_str() {
         "water" => {
             anyhow::ensure!(a.slot_ticks.len() == 4, "--slot-ticks needs 4 values");

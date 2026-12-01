@@ -31,6 +31,13 @@ pub struct ChainParams {
     /// the genesis JSON when 0, so existing genesis hashes are unchanged.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub agg_lag: u64,
+    /// Issued to the signer of the proof commitment that proves a zone commitment, and to the
+    /// signer of the aggregate that replaces its leaf proofs (INV-STENCIL-AGG-6). 0: no reward
+    /// (the default; omitted from the genesis JSON, so existing genesis hashes are unchanged).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub proof_reward: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub agg_reward: u64,
     /// `δ`: clock tolerance in ms.
     pub clock_tolerance_ms: u64,
     /// `E_hb`: heartbeat timeout in beacon slots.
@@ -68,6 +75,8 @@ impl Default for ChainParams {
             max_beacon_rank: 2,
             proof_lag: 0,
             agg_lag: 0,
+            proof_reward: 0,
+            agg_reward: 0,
             clock_tolerance_ms: 500,
             heartbeat_timeout: 10,
             min_stake: 100,
