@@ -6,6 +6,8 @@
 #                               wasm tests, web/ type check (legacy, not required)
 #   SKIP_WASM_TEST=1 ...        with WITH_WASM: skip the wasm-bindgen node test run
 #   SKIP_WEB=1 ...              with WITH_WASM: skip the web/ type check
+#   PART=lint|tests|scenarios   one part only (CI runs the three as parallel jobs): fmt +
+#                               clippy; every test but the SimNet scenarios; the scenarios
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -21,14 +23,34 @@ step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 step "vendored Plonky3-recursion (scripts/vendor-p3r.sh)"
 scripts/vendor-p3r.sh
 
-step "cargo fmt --check"
-cargo fmt --all -- --check
+PART="${PART:-all}"
+case "$PART" in all|lint|tests|scenarios) ;; *) echo "PART must be lint, tests or scenarios"; exit 2 ;; esac
 
-step "cargo clippy (native, all targets)"
-cargo clippy --workspace --all-targets -- -D warnings
+if [ "$PART" = all ] || [ "$PART" = lint ]; then
+  step "cargo fmt --check"
+  cargo fmt --all -- --check
 
-step "cargo test (native)"
-cargo test --workspace --quiet
+  step "cargo clippy (native, all targets)"
+  cargo clippy --workspace --all-targets -- -D warnings
+fi
+
+if [ "$PART" = all ]; then
+  step "cargo test (native)"
+  cargo test --workspace --quiet
+elif [ "$PART" = tests ]; then
+  step "cargo test (native, without the SimNet scenarios)"
+  cargo test --workspace --quiet --exclude umis-simnet
+  cargo test -p umis-simnet --quiet --lib --bins
+  cargo test -p umis-simnet --quiet --doc
+elif [ "$PART" = scenarios ]; then
+  step "cargo test (SimNet scenarios)"
+  cargo test -p umis-simnet --quiet --test scenarios
+fi
+
+if [ "$PART" != all ]; then
+  step "part $PART passed"
+  exit 0
+fi
 
 if [ -z "${WITH_WASM:-}" ]; then
   step "all checks passed (native; WITH_WASM=1 adds the frozen browser build)"

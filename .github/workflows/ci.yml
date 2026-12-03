@@ -3,22 +3,22 @@ on:
   push:
   pull_request:
 jobs:
+  # The native gate (scripts/check.sh) in three parallel parts. The frozen browser build is
+  # not checked here (WITH_WASM=1 scripts/check.sh, locally).
   check:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lint, tests, scenarios]
+    name: check (${{ matrix.part }})
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
           components: rustfmt, clippy
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
       - uses: Swatinem/rust-cache@v2
-      - name: wasm-bindgen test runner
-        run: cargo install wasm-bindgen-cli --version 0.2.108 --locked
-      - name: web deps
-        run: cd web && npm ci
-        if: hashFiles('web/package-lock.json') != ''
+        with:
+          key: ${{ matrix.part }}
       - name: check
-        run: scripts/check.sh
+        run: PART=${{ matrix.part }} scripts/check.sh

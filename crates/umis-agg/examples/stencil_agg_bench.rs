@@ -57,6 +57,19 @@ fn run<R: Rule + Clone>(p: &AggParams, rule: R, name: &str, l: &[usize]) {
     let t_leaf = ms(t);
     let c = rel.prove(p, &t2, b.publics(&p2)).expect("leaf 2");
     let leaf_bits = worst_bits(&security_shapes_of(&a.proof, 5), |s| p.bits(s));
+    if std::env::var_os("UMIS_AGG_PROFILE").is_some() {
+        for (i, o) in a.proof.opened_values.instances.iter().enumerate() {
+            let v = &o.base_opened_values;
+            eprintln!(
+                "leaf instance {i}: 2^{} main {} preprocessed {} perm EF {} quotient EF {}",
+                a.proof.degree_bits[i],
+                v.trace_local.len(),
+                v.preprocessed.as_ref().map_or(0, |p| p.local.len()),
+                o.permutation_local.len(),
+                v.quotient_chunks.iter().map(Vec::len).sum::<usize>(),
+            );
+        }
+    }
     let t = Instant::now();
     let owner = NativeLayer1::new(p, &rel, &a).expect("owner");
     let t_owner = ms(t);

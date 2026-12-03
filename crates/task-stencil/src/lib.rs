@@ -35,6 +35,7 @@ use umis_stencil::grayscott::GrayScott;
 use umis_stencil::heat::Heat;
 use umis_stencil::lbm::Lbm;
 use umis_stencil::life::Life;
+use umis_stencil::shallow::Shallow;
 use umis_stencil::{Grid, Rule, Spec, Val};
 use umis_task::topology::{opposite_face, port_dir};
 use umis_task::{Bytes, PortDir, PortId, PortSpec, RenderGrid, TaskError, ZoneTask};
@@ -63,6 +64,8 @@ pub enum RuleId {
     /// Gray–Scott reaction–diffusion: `Du = du/2^s`, `Dv = dv/2^s`, feed `f/2^s`, kill `k/2^s`.
     #[serde(rename = "grayscott")]
     GrayScott { du: u32, dv: u32, f: u32, k: u32, s: u32 },
+    /// 2D shallow water (Lax–Friedrichs, `λ = 1/4`, `g = 2`), depth 1 at rest.
+    Shallow,
 }
 
 impl RuleId {
@@ -74,6 +77,7 @@ impl RuleId {
             RuleId::GrayScott { du, dv, f, k, s } => {
                 AnyRule::GrayScott(GrayScott::new(du as i64, dv as i64, f as i64, k as i64, s as usize))
             }
+            RuleId::Shallow => AnyRule::Shallow(Shallow),
         }
     }
     pub fn name(&self) -> &'static str {
@@ -82,11 +86,12 @@ impl RuleId {
             RuleId::Heat { .. } => "heat",
             RuleId::Lbm { .. } => "lbm",
             RuleId::GrayScott { .. } => "grayscott",
+            RuleId::Shallow => "shallow",
         }
     }
     fn check(&self) -> Result<(), String> {
         match *self {
-            RuleId::Life => Ok(()),
+            RuleId::Life | RuleId::Shallow => Ok(()),
             RuleId::Heat { a, s, wall } => ((1..=12).contains(&s) && 4 * a as u64 <= 1 << s && wall < 1 << 16)
                 .then_some(())
                 .ok_or_else(|| "heat: 1 ≤ s ≤ 12, 4a ≤ 2^s, wall < 2^16".into()),
@@ -110,6 +115,7 @@ pub enum AnyRule {
     Heat(Heat),
     Lbm(Lbm),
     GrayScott(GrayScott),
+    Shallow(Shallow),
 }
 
 macro_rules! each {
@@ -119,6 +125,7 @@ macro_rules! each {
             AnyRule::Heat($r) => $e,
             AnyRule::Lbm($r) => $e,
             AnyRule::GrayScott($r) => $e,
+            AnyRule::Shallow($r) => $e,
         }
     };
 }

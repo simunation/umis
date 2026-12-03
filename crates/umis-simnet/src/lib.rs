@@ -27,6 +27,9 @@ pub struct SimConfig {
     pub proof_lag: u64,
     /// Genesis `agg_lag` (separate aggregator role); full nodes are the aggregators.
     pub agg_lag: u64,
+    /// Genesis work rewards (INV-STENCIL-AGG-6).
+    pub proof_reward: u64,
+    pub agg_reward: u64,
     pub model: NetModel,
     /// Add the test-only `probe` layer coupled to water's top face.
     pub probe_layer: bool,
@@ -49,6 +52,8 @@ impl SimConfig {
             slot_ticks: vec![4, 8, 4, 16],
             proof_lag: 0,
             agg_lag: 0,
+            proof_reward: 0,
+            agg_reward: 0,
             model: NetModel::default(),
             probe_layer: false,
             proof_backend: "mock".into(),
@@ -130,6 +135,8 @@ impl Sim {
             o.slot_ticks = cfg.slot_ticks.clone();
             o.params.proof_lag = cfg.proof_lag;
             o.params.agg_lag = cfg.agg_lag;
+            o.params.proof_reward = cfg.proof_reward;
+            o.params.agg_reward = cfg.agg_reward;
             task_stencil::devnet::devnet_genesis(o)
         } else if cfg.task == "life" {
             let mut o = task_life2d::devnet::LifeOptions::new(seed, GENESIS_MS, faucet.node_id());

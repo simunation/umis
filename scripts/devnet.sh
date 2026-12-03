@@ -6,6 +6,8 @@
 #   DETACH=1 scripts/devnet.sh 4     start in the background (stop: scripts/devnet.sh stop)
 #   scripts/devnet.sh stop
 #   CLI_FEATURES=cuda UMIS_GPU_PROVE=1 UMIS_GPU=3090 scripts/devnet.sh 4   nodes prove life2d on the GPU
+#   NODE_ARGS=--aggregator GENESIS_ARGS="... --stark-config koalabear-agg --agg-lag 8" scripts/devnet.sh 4
+#                                 validators also aggregate proven commitments (INV-STENCIL-AGG-4/5)
 #   MEMBERS=6 scripts/devnet.sh 4   also start 6 native nodes that join as zone members
 #                                 (devnet validators are full nodes; zones get members only from joiners)
 #
@@ -41,7 +43,7 @@ for _ in $(seq 100); do curl -sf "http://$HTTP/bootstrap.json" > /dev/null && br
 
 for i in $(seq 0 $((N - 1))); do
   "$BIN" node --genesis "$DIR/genesis.json" --key "$DIR/keys/node-$i.key" --data-dir "$DIR/node-$i" \
-    --bootstrap-http "http://$HTTP" > "$DIR/node-$i.log" 2>&1 &
+    --bootstrap-http "http://$HTTP" ${NODE_ARGS:-} > "$DIR/node-$i.log" 2>&1 &
   echo $! >> "$DIR/pids"
 done
 for i in $(seq 0 $((${MEMBERS:-0} - 1))); do

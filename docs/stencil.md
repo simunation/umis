@@ -2,7 +2,7 @@
 
 A **rule** says how one cell's next value follows from its neighbourhood. The framework proves that every zone
 of the network applied the rule exactly, slot after slot, with ≥ 100-bit STARKs, and native nodes verify the
-proofs. Four toy rules ship:
+proofs. Five toy rules ship:
 
 | rule | what it simulates | cell | proof cost per zone slot (P100, 16-core CPU) |
 |---|---|---|---|
@@ -10,6 +10,7 @@ proofs. Four toy rules ship:
 | `heat` | heat diffusion (explicit, fixed point) | 16-bit temperature | 64×64: 90 ms, 24 ms, 1.1 MB |
 | `lbm` | a 2D fluid (lattice Boltzmann D2Q9, incompressible BGK) | 9 × 16-bit distributions | 32×32: 358 ms, 159 ms, 5.9 MB |
 | `grayscott` | Gray–Scott reaction–diffusion (spots that grow and split) | 2 × 14-bit concentrations | 64×64: 170 ms, 43 ms, 2.0 MB (8 slots per proof: 48 ms, 43 ms, 1.7 MB per slot; load ≈ 10) |
+| `shallow` | 2D shallow water: drops spreading as rings (Lax–Friedrichs, mass exact) | depth, momentum, velocity (5 × ≤ 14 bits) | 64×64, 8 slots per proof: 234 ms, 101 ms, 3.8 MB per slot at load ≈ 50 (Gray–Scott alongside: 192 ms, 35 ms, 1.7 MB) |
 
 A proof commitment's advancing slots of one zone are proved together (up to 8 per proof, shared tables): per slot
 heat 32² drops from 79 to 21 ms, LBM 32² from 313 to 134 ms (P100, CPU, 2026-11-22), and to 60 ms with the
@@ -30,6 +31,7 @@ cargo run --release -p task-stencil --example world -- --rule lbm --n 32 --regio
 cargo run --release -p task-stencil --example world -- --rule life --n 64 --region 2,2 --slots 20 --frames out/life
 cargo run --release -p task-stencil --example world -- --rule heat --n 64 --region 2,2 --slots 20 --frames out/heat
 cargo run --release -p task-stencil --example world -- --rule grayscott --n 32 --region 2,2 --slots 20 --frames out/gs
+cargo run --release -p task-stencil --example world -- --rule shallow --n 64 --region 2,2 --slots 40 --frames out/sw
 ```
 
 Each slot: every zone steps with its neighbours' borders, its transition is proved through the protocol's proof

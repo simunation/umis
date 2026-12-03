@@ -66,7 +66,6 @@ tiny-keccak = { version = "2.0.2", features = ["keccak"] }
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "zeroize"] }
 rand = { version = "0.10", default-features = false }
 rand_chacha = { version = "0.10", default-features = false }
-rand_core = { version = "0.10", default-features = false }
 proptest = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

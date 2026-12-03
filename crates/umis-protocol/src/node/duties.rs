@@ -7,6 +7,54 @@ use crate::beacon::state::body_roots;
 const TX_TTL_SLOTS: u64 = 12;
 
 impl Node {
+    /// INV-STENCIL-AGG-5: once a commitment's aggregate is final, the archived block that
+    /// carried its leaf proofs gets the aggregate's proofs instead (same statements; the block
+    /// hash covers only the proof commitment). Validators accept such a proof only as an
+    /// aggregate that verifies, so syncing nodes check the archive as before, at a fraction
+    /// of the bytes. Scans each final block once: a commitment's first proof envelope is its
+    /// original, a later one for the same commitment its aggregate.
+    fn prune_aggregated_proofs(&mut self) {
+        if self.ctx.p.agg_lag == 0 || !self.cfg.prune_aggregated {
+            return;
+        }
+        let fin = self.chain.finalized().height;
+        let mut found = Vec::new();
+        for h in self.prune_scanned..=fin {
+            let Some(e) = self.chain.canonical_at_height(h) else { continue };
+            let Some(b) = e.block.as_ref() else { continue };
+            for (i, pce) in b.body.proof_commitments.iter().enumerate() {
+                let key = (pce.pc.zone, pce.pc.beacon_slot);
+                match self.prune_originals.get(&key) {
+                    None => {
+                        self.prune_originals.insert(key, (e.hash, i));
+                    }
+                    Some(&(oh, oi)) => found.push((oh, oi, pce.proofs.clone())),
+                }
+            }
+        }
+        self.prune_scanned = fin + 1;
+        let head = self.chain.head_state().clone();
+        for (h, i, proofs) in found {
+            let task = self.chain.get(&h).and_then(|e| e.block.as_ref()).and_then(|b| {
+                let z = b.body.proof_commitments.get(i)?.pc.zone;
+                head.zones.get(&z).map(|zone| zone.task_id.clone())
+            });
+            let Some(task) = task else { continue };
+            let refs: Vec<&[u8]> = proofs.iter().map(Vec::as_slice).collect();
+            if !self.ctx.backend.is_aggregate(&task, &refs) {
+                continue;
+            }
+            let saved = self.chain.substitute_proofs(&h, i, proofs);
+            if saved > 0 {
+                self.stats.proofs_pruned += 1;
+                self.stats.proof_bytes_pruned += saved as u64;
+            }
+        }
+        // Originals older than any open aggregation window are done.
+        let horizon = self.chain.finalized().slot.unwrap_or(0).saturating_sub(4 * self.ctx.p.agg_lag + 16);
+        self.prune_originals.retain(|(_, e), _| *e >= horizon);
+    }
+
     // ------------------------------------------------------------ beacon blocks
 
     pub(super) fn on_beacon_block(
@@ -127,6 +175,7 @@ impl Node {
         self.refresh_following(now, out);
         out.push(Action::Ui(UiEvent::BeaconHead { slot: e, height: head.height, hash: head.hash.short() }));
         if head.height % 8 == 0 {
+            self.prune_aggregated_proofs();
             self.chain.prune(self.ctx.p.unbonding + 4 * self.ctx.p.anchor_depth + 8, self.cfg.keep_blocks);
             for eng in self.engines.values_mut() {
                 eng.prune(&st, self.cfg.zone_keep_slots);
@@ -453,6 +502,14 @@ impl Node {
         if !self.cfg.aggregator {
             return;
         }
+        // Aggregation is optional: one aggregate at a time (native runtimes run them on a pool of
+        // their own, so leaf proofs keep their deadline L).
+        if !self.agg_jobs.is_empty() {
+            return;
+        }
+        // One full node owns each commitment (rank 0 by `keccak(zone, slot, node)`); the others
+        // are fallbacks from the middle of the window, so normally one node aggregates it.
+        let full = head.full_nodes();
         let mut todo = Vec::new();
         for (z, list) in &head.commits {
             if !self.engines.contains_key(z) {
@@ -460,8 +517,9 @@ impl Node {
             }
             for c in list {
                 let key = (*z, c.e);
+                let rank = agg_rank(&full, *z, c.e, &self.me);
                 if c.agg_open(&self.ctx.p, e)
-                    && c.proven_at + self.cfg.agg_min_age <= e
+                    && c.proven_at + self.cfg.agg_min_age + agg_delay(rank, self.ctx.p.agg_lag) <= e
                     && !self.agg_sent.contains(&key)
                     && !self.agg_pool.contains_key(&key)
                 {
@@ -469,6 +527,8 @@ impl Node {
                 }
             }
         }
+        todo.sort_by_key(|((z, ce), _)| (*ce, *z));
+        todo.truncate(1);
         for ((z, ce), included_at) in todo {
             let Some(zc) = self.chain.canonical_by_slot(included_at).and_then(|b| {
                 b.block
@@ -1047,4 +1107,21 @@ impl Node {
         }
         next
     }
+}
+
+/// This node's turn to aggregate commitment `(z, ce)` among the full nodes (0 first; a node that
+/// is not a full node goes last).
+fn agg_rank(full: &[NodeId], z: ZoneId, ce: u64, me: &NodeId) -> u64 {
+    let score = |n: &NodeId| umis_core::keccak256_concat(&[&z.to_be_bytes(), &ce.to_be_bytes(), n.0.as_slice()]);
+    let mine = score(me);
+    if !full.contains(me) {
+        return full.len() as u64;
+    }
+    full.iter().filter(|n| score(n) < mine).count() as u64
+}
+
+/// Beacon slots a node of `rank` waits before aggregating: the owner (rank 0) at once, a fallback
+/// from the middle of the `agg_lag` window, one more slot per rank.
+fn agg_delay(rank: u64, agg_lag: u64) -> u64 {
+    if rank == 0 { 0 } else { agg_lag / 2 + rank - 1 }
 }

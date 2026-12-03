@@ -33,6 +33,8 @@ pub fn default_rule(name: &str) -> Option<RuleId> {
         "lbm" => RuleId::Lbm { a: 30, t: 4 },
         // Du 0.16, Dv 0.08, F 0.037, k 0.06: catalyst spots that grow and split
         "grayscott" | "gs" => RuleId::GrayScott { du: 655, dv: 328, f: 152, k: 246, s: 12 },
+        // 2D shallow water: drops that spread as rings
+        "shallow" | "sw" => RuleId::Shallow,
         _ => return None,
     })
 }

@@ -102,7 +102,9 @@ status, history) and, before touching proof code,
 P3R pinned `3a69ba6` · aggregation over KoalaBear⁵ (EF4 recursive layers cap at 93–96 bits) · J101 (Johnson) as the
 aggregation default because it is ~1.6× faster with half-size proofs; U101 kept · GPU FRI not built (≤ 3 % gain) · P2 dual state roots (keccak BMT kept, Poseidon2 digest added; 2026-11-21) ·
 aggregation leaves use one strip per zone (2026-11-21) · local P3R patches OK (2026-11-22) · local p3-batch-stark degree-cache patch OK (2026-11-23) · J101 = 60 queries ·
-`koalabear-agg` is a secure config · stencil beacon fully stateless incl. `outputs_root` (S6b `d_faces`, 2026-11-24).
+`koalabear-agg` is a secure config · stencil beacon fully stateless incl. `outputs_root` (S6b `d_faces`, 2026-11-24). · LogUp budget up to `blowup + 1` and layer-1 Horner packing 8 (2026-11-25) · archives replace aggregated leaf proofs by the
+aggregate (INV-STENCIL-AGG-5) · work rewards exist but default to 0, amounts are the owner's call and `agg_reward` needs aggregator binding first
+(AGG-6) · layer-1 round 2 (narrower LBM leaf) measured, not built (2026-12-01).
 
 ## Owner constraint (2026-11-21)
 
@@ -112,7 +114,10 @@ fit and the degree intuition: `docs/simulation-fit.md`.
 
 ## Next action
 
-Follow `.plan/NEXT.md`. 2026-11-25: B8, B9 and the separate aggregator role done; the GPU batch leaf (step 5) is
-started: correct and opt-in, PCIe-bound on the 3090 Ti; next keep the LDE on the device. GPUs are shared with other
-projects: check `nvidia-smi` and wait for an idle card before measuring (the 3090 Ti sits on a ×4 link). `docs/stencil.md` describes what exists and how to try
-it.
+Follow `.plan/NEXT.md` (item 9 is the 2026-12-01 session). Done 2026-12-01: pruned archive (AGG-5), work rewards (AGG-6,
+off), shallow water (toy 5, `--rule shallow`), CI in three parallel parts, and a devnet run with aggregators that found
+and fixed four bugs (one-member aggregates, a prover-pool deadlock, aggregation starving leaf proofs, malleable
+aggregate bytes). Open: bind the aggregator into aggregates before any reward is enabled; aggregation throughput under
+load (owners fall behind, fallbacks duplicate); GPU LDE/quotient on the device after the PCIe links are fixed (A6000
+reports Gen 1, the 3090 Ti is in a Gen 3 ×4 slot). GPUs are shared with other projects: check `nvidia-smi` and wait
+for an idle card before measuring. `docs/stencil.md` describes what exists and how to try it.

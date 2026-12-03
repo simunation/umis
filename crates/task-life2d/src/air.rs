@@ -900,13 +900,18 @@ fn parse_batch_head(p: &[u8]) -> Result<(Vec<Hash>, &[u8]), ProofError> {
 
 /// Parses a [`group_head`] of `tag` with `2..=max` members.
 pub fn parse_group_head(tag: ProofTag, max: usize, p: &[u8]) -> Result<(Vec<Hash>, &[u8]), ProofError> {
+    parse_group_head_min(tag, 2, max, p)
+}
+
+/// [`parse_group_head`] with at least `min` members (a one-member aggregate is a layer-1 proof).
+pub fn parse_group_head_min(tag: ProofTag, min: usize, max: usize, p: &[u8]) -> Result<(Vec<Hash>, &[u8]), ProofError> {
     let bad = || ProofError::Malformed("group head".into());
     let (&t, rest) = p.split_first().ok_or_else(bad)?;
     if t != tag as u8 || rest.len() < 2 {
         return Err(bad());
     }
     let n = u16::from_be_bytes([rest[0], rest[1]]) as usize;
-    if !(2..=max).contains(&n) || rest.len() < 2 + 32 * n {
+    if !(min.max(1)..=max).contains(&n) || rest.len() < 2 + 32 * n {
         return Err(bad());
     }
     let members = (0..n).map(|k| Hash(rest[2 + 32 * k..2 + 32 * (k + 1)].try_into().expect("32"))).collect();

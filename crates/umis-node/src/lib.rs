@@ -96,11 +96,15 @@ pub trait Executor {
 /// Runs jobs on a small dedicated rayon pool (native). The prover is
 /// data-parallel; giving it every core would starve the event loop (and,
 /// on a one-machine devnet, the other nodes), making minters miss their
-/// windows. `UMIS_PROVER_THREADS` sets the pool size (default 2).
+/// windows. `UMIS_PROVER_THREADS` sets the pool size (default 2). Aggregates (the aggregator
+/// role, INV-STENCIL-AGG-4) run on a pool of their own (`UMIS_AGG_THREADS`, default 2): they are
+/// optional and long (the first builds the recursion owners), and on the shared pool they made
+/// leaf proofs miss `L` (devnet, 2026-12-01).
 #[cfg(not(target_arch = "wasm32"))]
 pub struct ThreadExecutor {
     runner: std::sync::Arc<umis_proof::JobRunner>,
     pool: std::sync::Arc<rayon::ThreadPool>,
+    agg_pool: std::sync::Arc<rayon::ThreadPool>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -112,8 +116,14 @@ impl ThreadExecutor {
     ) -> Self {
         let threads = std::env::var("UMIS_PROVER_THREADS").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("prover pool");
+        let agg_threads = std::env::var("UMIS_AGG_THREADS").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
+        let agg_pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(agg_threads)
+            .thread_name(|i| format!("umis-agg-{i}"))
+            .build()
+            .expect("aggregation pool");
         let runner = std::sync::Arc::new(umis_proof::JobRunner::new(tasks, backend, key));
-        Self { runner, pool: std::sync::Arc::new(pool) }
+        Self { runner, pool: std::sync::Arc::new(pool), agg_pool: std::sync::Arc::new(agg_pool) }
     }
 }
 
@@ -122,7 +132,8 @@ impl Executor for ThreadExecutor {
     fn submit(&self, job: umis_proof::ProveJob, done: mpsc::UnboundedSender<(u64, Result<Vec<u8>, String>)>) {
         let runner = self.runner.clone();
         let queued = std::time::Instant::now();
-        self.pool.spawn(move || {
+        let pool = if job.aggregate { &self.agg_pool } else { &self.pool };
+        pool.spawn(move || {
             let started = std::time::Instant::now();
             let r = runner.run(&job).map_err(|e| e.to_string());
             tracing::debug!(

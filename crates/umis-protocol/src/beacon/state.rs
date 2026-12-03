@@ -269,6 +269,8 @@ pub struct BeaconState {
     pub proposals: BTreeMap<Hash, Proposal>,
     pub next_zone_id: ZoneId,
     pub grant_nonces: BTreeSet<(NodeId, u64)>,
+    /// Work rewards issued so far (INV-STENCIL-AGG-6).
+    pub issued: u64,
     pub burned: u64,
     /// Zones invalidated while applying the current block (always empty
     /// between blocks).
@@ -322,6 +324,7 @@ impl BeaconState {
             next_zone_id: g.zones.len() as ZoneId,
             grant_nonces: BTreeSet::new(),
             burned: 0,
+            issued: 0,
             invalidated_now: BTreeMap::new(),
         };
         for z in &g.zones {
@@ -1045,14 +1048,23 @@ impl BeaconState {
     ) -> VResult<()> {
         let (idx, root) = self.check_proof_commitment(ctx, view, e, pce)?;
         let c = &mut self.commits.get_mut(&pce.pc.zone).expect("z")[idx];
-        if c.status == CommitStatus::Optimistic {
+        // INV-STENCIL-AGG-6: the work reward goes to the proof commitment's signer, which the
+        // block hash covers (never to a prover read from the proof bytes, which a pruned
+        // archive replaces, INV-STENCIL-AGG-5).
+        let reward = if c.status == CommitStatus::Optimistic {
             c.status = CommitStatus::Proven;
             c.proof_bmt_root = Some(root);
             c.proven_at = e;
+            ctx.p.proof_reward
         } else {
             // INV-STENCIL-AGG-4: an aggregate replaced the leaf proofs; nothing else changes.
             c.aggregated = true;
             c.agg_root = Some(root);
+            ctx.p.agg_reward
+        };
+        if reward > 0 {
+            *self.balances.entry(pce.pc.signer).or_default() += reward;
+            self.issued += reward;
         }
         Ok(())
     }
@@ -1147,10 +1159,18 @@ impl BeaconState {
             })
             .collect();
         ctx.warm_proofs(&warm);
+        // INV-STENCIL-AGG-5: an archive replaces an aggregated commitment's leaf proofs by the
+        // aggregate's (same statements). Those no longer match the committed addresses and are
+        // accepted only as a whole aggregate, each verified below like any proof.
+        let substituted = pce.leaves.iter().zip(&pce.proofs).any(|(l, p)| l.proof_address != ctx.proof_address(p));
+        if substituted {
+            let proofs: Vec<&[u8]> = pce.proofs.iter().map(Vec::as_slice).collect();
+            ensure!(ctx.backend.is_aggregate(&zone.task_id, &proofs), "proof addresses");
+        }
         for (i, (leaf, proof)) in pce.leaves.iter().zip(&pce.proofs).enumerate() {
             ensure!(leaf.zone == z && leaf.params_hash == zone.params_hash, "leaf {i} zone/params");
             ensure!(leaf.to_slot == leaf.from_slot + 1, "leaf {i} must prove one slot");
-            ensure!(leaf.proof_address == ctx.proof_address(proof), "leaf {i} proof address");
+            ensure!(substituted || leaf.proof_address == ctx.proof_address(proof), "leaf {i} proof address");
             // Bind the leaf to the committed block covering its slot.
             let Some(b) = block_of(leaf) else { reject!("leaf {i} not covered by a block") };
             ensure!(leaf.inputs_commitment == b.inputs_commitment, "leaf {i} inputs_commitment");
@@ -1159,7 +1179,8 @@ impl BeaconState {
             }
             let stmt = umis_proof::statement_of(leaf);
             let prover = ctx.verify_proof(&stmt, &public(i, b), proof).map_err(|e| Reject(format!("leaf {i}: {e}")))?;
-            if ctx.backend.identifies_prover() {
+            // A substituted aggregate's prover was checked where the aggregate was included.
+            if ctx.backend.identifies_prover() && !substituted {
                 // The prover must have been a member or full node at the slot's anchor.
                 let slot_e = ctx.timing(zone.slot_ticks).beacon_slot_of(leaf.from_slot);
                 let allowed =
