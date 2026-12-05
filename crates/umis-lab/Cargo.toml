@@ -1,0 +1,30 @@
+[package]
+name = "umis-lab"
+description = "Interactive lab: a lattice Boltzmann world on an in-process network with real STARK provers, attacks and a web dashboard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "umis-lab"
+path = "src/main.rs"
+
+[dependencies]
+umis-core.workspace = true
+umis-protocol.workspace = true
+umis-simnet = { path = "../umis-simnet" }
+umis-stencil = { path = "../umis-stencil" }
+task-stencil = { path = "../task-stencil" }
+task-water3d = { workspace = true, features = ["stark"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+axum = "0.8"
+rayon = "1.12"
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

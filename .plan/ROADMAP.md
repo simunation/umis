@@ -39,6 +39,9 @@ patches), S4 generic stencil aggregation (`koalabear-agg`), multi-slot leaves (2
 6. ~~Separate aggregator role~~ done 2026-11-25 (genesis `agg_lag`, INV-STENCIL-AGG-4).
 7. ~~Faster layer 1~~ 2026-11-25 (LBM 32² 5.9 → 3.4 s); ~~pruned archive~~ (AGG-5), ~~work rewards~~ (AGG-6, off by
    default), ~~devnet with aggregators~~ 2026-12-01; shallow water (toy 5) built 2026-12-01.
+8. ~~Review~~ 2026-12-03 (soundness: no hole; speed: fill the trace height, `NEXT.md` item 10). ~~Fluid Lab~~ 2026-12-05
+   (`crates/umis-lab`, `docs/lab.md`): interactive LBM world with STARK provers, attacks, rewind; found and fixed
+   minters not keeping their own outputs (zones held every other slot with full-node minters).
 
 **Plan (in order):**
 1. ~~**S1 stencil AIR framework**~~ **done 2026-11-22** (`crates/umis-stencil`, spec `docs/zk/stencil-spec.md`):

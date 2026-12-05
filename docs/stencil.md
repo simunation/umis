@@ -21,6 +21,9 @@ Why these and what comes next: `docs/simulation-fit.md` (intuitive). How the pro
 
 ## Try it
 
+**0. The Fluid Lab (recommended):** `cargo run --release -p umis-lab` and open http://127.0.0.1:18432 — an LBM
+world on a network of STARK provers you can watch, attack and rewind (`docs/lab.md`).
+
 All commands from the repository root; build once with `cargo build --release -p umis-cli -p task-stencil
 --examples`.
 
