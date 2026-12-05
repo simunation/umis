@@ -456,6 +456,7 @@ impl ZoneEngine {
         votes: &[SignedVote],
         j: u64,
         variant: MintVariant,
+        tamper: Option<&crate::node::TamperFn>,
     ) -> Option<(Arc<ZoneBlock>, Exec)> {
         let corrupt = variant == MintVariant::CorruptState;
         let forge_input = variant == MintVariant::ForgeInput;
@@ -539,7 +540,21 @@ impl ZoneEngine {
         let input_refs: Vec<InputRef> = chosen.iter().map(|c| c.0.clone()).collect();
         let attachments: Vec<InputAttachment> = chosen.iter().map(|c| c.1.clone()).collect();
         let pstate = tip.state.clone()?;
-        let ex = exec::execute(inst.as_ref(), &pstate, &exec::input_map(&input_refs, &attachments), from, j).ok()?;
+        let mut ex =
+            exec::execute(inst.as_ref(), &pstate, &exec::input_map(&input_refs, &attachments), from, j).ok()?;
+        if variant == MintVariant::Tamper
+            && let Some(t) = tamper
+            && let Some(fake) = (t.0)(&ex.state)
+        {
+            // A consistent lie: every root and output follows the rewritten state.
+            ex.outputs = inst.outputs(&fake).ok()?;
+            let (sr, or) = (inst.state_root(&fake), exec::outputs_root(&ex.outputs));
+            if let Some(last) = ex.slots.last_mut() {
+                last.1 = sr;
+                last.2 = or;
+            }
+            ex.state = fake;
+        }
         let block_votes: Vec<SignedVote> = votes
             .iter()
             .filter(|v| {
@@ -578,7 +593,7 @@ impl ZoneEngine {
         self.minted.insert(j);
         // A corrupt block is kept by its (faulty) minter, which builds on and
         // commits it; the other adversarial variants are only published.
-        if matches!(variant, MintVariant::Honest | MintVariant::CorruptState) {
+        if matches!(variant, MintVariant::Honest | MintVariant::CorruptState | MintVariant::Tamper) {
             let mut last = (*tip.last_inputs).clone();
             for c in chosen {
                 last.insert(c.0.link_id, c);
@@ -1203,6 +1218,8 @@ pub enum MintVariant {
     /// Hold every input instead of taking fresh ones (a second, different
     /// but valid block for equivocation).
     HoldInputs,
+    /// A rewritten state with re-derived roots and outputs ([`crate::node::Adversary::tamper`]).
+    Tamper,
 }
 
 #[derive(Debug)]

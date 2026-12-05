@@ -40,6 +40,12 @@ pub struct SimConfig {
     /// Genesis task: `water` (water3d), `life` (globally exact Game of Life), or
     /// `stencil-<rule>` (the generic local-rule task: `stencil-life`, `stencil-heat`, `stencil-lbm`).
     pub task: String,
+    /// Stencil: genesis zones `[x, y]` (default: 2 columns, one zone per `slot_ticks` entry).
+    pub region: Option<[i32; 2]>,
+    /// Stencil: generations per zone slot.
+    pub gens: u32,
+    /// Stencil: genesis pattern (rule-specific).
+    pub pattern: u32,
 }
 
 impl SimConfig {
@@ -59,6 +65,9 @@ impl SimConfig {
             proof_backend: "mock".into(),
             stark_config: None,
             task: "water".into(),
+            region: None,
+            gens: 1,
+            pattern: 0,
         }
     }
 
@@ -75,6 +84,16 @@ impl SimConfig {
 }
 
 pub const GENESIS_MS: u64 = 10_000;
+
+impl SimConfig {
+    /// Genesis zones.
+    pub fn zone_count(&self) -> usize {
+        match self.region {
+            Some([x, y]) if self.task.starts_with("stencil-") => (x * y) as usize,
+            _ => self.slot_ticks.len(),
+        }
+    }
+}
 
 pub struct Sim {
     pub cfg: SimConfig,
@@ -100,6 +119,12 @@ pub fn registry() -> umis_task::TaskRegistry {
 
 impl Sim {
     pub fn new(cfg: SimConfig) -> Self {
+        Self::new_with_ctx(cfg, None)
+    }
+
+    /// [`Sim::new`], reusing `ctx` (its verification caches) when it was built for the same
+    /// genesis (the lab's rewind replays a run).
+    pub fn new_with_ctx(cfg: SimConfig, reuse: Option<Arc<Ctx>>) -> Self {
         let faucet = SecretKey::from_label(&format!("faucet-{}", cfg.seed));
         let mut keys = Vec::new();
         let mut validators = Vec::new();
@@ -113,7 +138,7 @@ impl Sim {
             });
             keys.push(k);
         }
-        for z in 0..cfg.slot_ticks.len() as u32 {
+        for z in 0..cfg.zone_count() as u32 {
             for m in 0..cfg.members_per_zone {
                 let k = SecretKey::from_label(&format!("member-{}-{z}-{m}", cfg.seed));
                 validators.push(GenesisValidator {
@@ -131,8 +156,10 @@ impl Sim {
             let mut o = task_stencil::devnet::StencilOptions::new(seed, GENESIS_MS, faucet.node_id(), rule);
             o.validators = validators;
             o.n = cfg.n_loc;
-            o.region = [2, (cfg.slot_ticks.len() as i32 + 1) / 2];
+            o.region = cfg.region.unwrap_or([2, (cfg.slot_ticks.len() as i32 + 1) / 2]);
             o.slot_ticks = cfg.slot_ticks.clone();
+            o.gens = cfg.gens;
+            o.pattern = cfg.pattern;
             o.params.proof_lag = cfg.proof_lag;
             o.params.agg_lag = cfg.agg_lag;
             o.params.proof_reward = cfg.proof_reward;
@@ -173,10 +200,17 @@ impl Sim {
                 !umis_core::genesis::SECURE_STARK_CONFIGS.contains(&genesis.stark_config_id.as_deref().unwrap_or(""));
         }
         genesis.validate().expect("valid genesis");
-        let backend = umis_tasks::backend_for(&genesis).expect("backend");
-        let ctx = Arc::new(
-            Ctx::new(genesis.clone(), registry(), backend).with_verifier(Arc::new(CachingVerifier::default())),
-        );
+        let ctx = match reuse {
+            Some(c) if c.genesis == genesis => c,
+            _ => {
+                let backend = umis_tasks::backend_for(&genesis).expect("backend");
+                Arc::new(
+                    Ctx::new(genesis.clone(), registry(), backend)
+                        .with_verifier(Arc::new(CachingVerifier::default()))
+                        .with_exec_memo(),
+                )
+            }
+        };
         let mut net = SimNet::new(cfg.seed, cfg.model.clone());
         for (i, k) in keys.iter().enumerate() {
             let mut nc = NodeConfig::new(k.clone());

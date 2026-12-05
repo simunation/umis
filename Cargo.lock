@@ -5979,6 +5979,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "umis-lab"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "clap",
+ "rayon",
+ "serde",
+ "serde_json",
+ "task-stencil",
+ "task-water3d",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "umis-core",
+ "umis-protocol",
+ "umis-simnet",
+ "umis-stencil",
+]
+
+[[package]]
 name = "umis-net"
 version = "0.1.0"
 dependencies = [
@@ -6048,6 +6068,7 @@ version = "0.1.0"
 dependencies = [
  "borsh",
  "clap",
+ "rayon",
  "serde",
  "serde_json",
  "task-life2d",

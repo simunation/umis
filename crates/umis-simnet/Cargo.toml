@@ -20,6 +20,7 @@ task-life2d = { workspace = true, features = ["stark"] }
 task-stencil = { path = "../task-stencil" }
 umis-tasks.workspace = true
 borsh.workspace = true
+rayon = "1.12"
 serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true

@@ -4,10 +4,12 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
-use std::sync::Arc;
-use umis_core::NodeId;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use umis_core::{Hash, NodeId};
 use umis_protocol::types::{SyncRequest, SyncResponse};
-use umis_protocol::{Action, Event, Node, Topic};
+use umis_protocol::{Action, Event, Node, Topic, UiEvent};
 
 /// xorshift64*: tiny, deterministic.
 #[derive(Debug, Clone)]
@@ -45,12 +47,108 @@ impl Default for NetModel {
 
 #[derive(Debug, Clone)]
 enum Msg {
-    Gossip { topic: Topic, data: Arc<Vec<u8>>, from: NodeId, id: u64 },
-    Request { from: usize, gid: u64, req: SyncRequest },
-    Response { from: NodeId, local_id: u64, resp: SyncResponse },
-    Failed { peer: NodeId, local_id: u64 },
-    Computed { id: u64, result: Result<Vec<u8>, String> },
-    Verified { id: u64, ok: bool },
+    Gossip {
+        topic: Topic,
+        data: Arc<Vec<u8>>,
+        from: NodeId,
+        id: u64,
+    },
+    Request {
+        from: usize,
+        gid: u64,
+        req: SyncRequest,
+    },
+    Response {
+        from: NodeId,
+        local_id: u64,
+        resp: SyncResponse,
+    },
+    Failed {
+        peer: NodeId,
+        local_id: u64,
+    },
+    Computed {
+        id: u64,
+        result: Result<Vec<u8>, String>,
+    },
+    Verified {
+        id: u64,
+        ok: bool,
+    },
+    /// A job running on [`SimNet::workers`]: its result is awaited when the message is due,
+    /// so delivery times (and the whole run) stay deterministic.
+    PendingCompute {
+        id: u64,
+        ticket: u64,
+    },
+    PendingVerify {
+        id: u64,
+        ticket: u64,
+    },
+}
+
+/// What happened, for observers such as the lab dashboard (recorded when [`SimNet::log`] is on).
+#[derive(Debug, Clone)]
+pub enum NetLog {
+    JobStart { node: usize, id: u64, zone: u32, from: u64, to: u64, aggregate: bool, at: u64 },
+    JobDone { node: usize, id: u64, ok: bool, wall: Duration, bytes: usize, cached: bool, at: u64 },
+    Ui { node: usize, ev: UiEvent, at: u64 },
+}
+
+/// Proving results by job content (`keccak(signer ‖ borsh(job without id))`): a replay of the
+/// same run (the lab's rewind) reuses them instead of proving again. Bounded: the oldest
+/// results go first once `cap` bytes are held.
+#[derive(Default)]
+pub struct ProveCacheInner {
+    map: HashMap<Hash, Result<Vec<u8>, String>>,
+    order: std::collections::VecDeque<Hash>,
+    pub bytes: usize,
+    pub cap: usize,
+    pub hits: u64,
+}
+
+impl ProveCacheInner {
+    pub fn new(cap: usize) -> Self {
+        Self { cap, ..Default::default() }
+    }
+    pub fn get(&mut self, k: &Hash) -> Option<Result<Vec<u8>, String>> {
+        let r = self.map.get(k).cloned();
+        if r.is_some() {
+            self.hits += 1;
+        }
+        r
+    }
+    pub fn insert(&mut self, k: Hash, r: Result<Vec<u8>, String>) {
+        let size = r.as_ref().map(|b| b.len()).unwrap_or(0);
+        if size > self.cap || self.map.contains_key(&k) {
+            return;
+        }
+        while self.bytes + size > self.cap {
+            let Some(old) = self.order.pop_front() else { break };
+            if let Some(Ok(b)) = self.map.remove(&old) {
+                self.bytes -= b.len();
+            }
+        }
+        self.bytes += size;
+        self.order.push_back(k);
+        self.map.insert(k, r);
+    }
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
+pub type ProveCache = Arc<Mutex<ProveCacheInner>>;
+
+pub fn job_key(signer: &NodeId, job: &umis_proof::ProveJob) -> Hash {
+    let mut j = job.clone();
+    j.id = 0;
+    let mut bytes = signer.0.to_vec();
+    bytes.extend(borsh::to_vec(&j).expect("borsh job"));
+    umis_core::keccak256(&bytes)
 }
 
 pub struct SimNode {
@@ -93,6 +191,19 @@ pub struct SimNet {
     pub verify_delay_ms: u64,
     /// Wall time spent per event kind (profiling).
     pub cost: std::collections::BTreeMap<String, (u64, std::time::Duration)>,
+    /// Run proving and share checks on this pool, in parallel (results still arrive at their
+    /// deterministic simulated times); `None`: inline.
+    pub workers: Option<Arc<rayon::ThreadPool>>,
+    /// With `workers`: proving jobs run at most this many at a time, each on the whole pool
+    /// (`ThreadPool::install`), so memory holds a few proofs at once rather than every queued one.
+    pub job_lanes: usize,
+    lanes: Option<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>>,
+    pub prove_cache: Option<ProveCache>,
+    /// Observer log (drained by the caller); `None`: off.
+    pub log: Option<Vec<NetLog>>,
+    tickets: HashMap<u64, Receiver<(Result<Vec<u8>, String>, Duration, bool)>>,
+    vtickets: HashMap<u64, Receiver<bool>>,
+    ticket: u64,
 }
 
 impl SimNet {
@@ -114,6 +225,14 @@ impl SimNet {
             prove_delay_ms: 500,
             verify_delay_ms: 50,
             cost: Default::default(),
+            workers: None,
+            job_lanes: 2,
+            lanes: None,
+            prove_cache: None,
+            log: None,
+            tickets: HashMap::new(),
+            vtickets: HashMap::new(),
+            ticket: 0,
         }
     }
 
@@ -280,22 +399,121 @@ impl SimNet {
                     self.nodes[i].wake = (t as i64 - self.nodes[i].skew).max(0) as u64;
                 }
                 Action::Compute(job) => {
-                    // Proving runs "in a worker": inline here, reported after a delay.
+                    let now = self.now;
+                    if let Some(log) = &mut self.log {
+                        let first = job.members.first().unwrap_or(&job);
+                        let last = job.members.last().unwrap_or(&job);
+                        log.push(NetLog::JobStart {
+                            node: i,
+                            id: job.id,
+                            zone: first.stmt.zone,
+                            from: first.stmt.from_slot,
+                            to: last.stmt.to_slot,
+                            aggregate: job.aggregate,
+                            at: now,
+                        });
+                    }
+                    let jid = job.id;
                     let n = &self.nodes[i].node;
-                    let result = umis_proof::run_job(&n.ctx.tasks, n.ctx.backend.as_ref(), &n.cfg.key, &job)
-                        .map_err(|e| e.to_string());
+                    let (ctx, key, cache) = (n.ctx.clone(), n.cfg.key.clone(), self.prove_cache.clone());
+                    let run = move || {
+                        let t0 = Instant::now();
+                        let k = cache.as_ref().map(|_| job_key(&key.node_id(), &job));
+                        if let (Some(c), Some(k)) = (&cache, &k)
+                            && let Some(r) = c.lock().expect("cache").get(k)
+                        {
+                            return (r.clone(), t0.elapsed(), true);
+                        }
+                        let r = umis_proof::run_job(&ctx.tasks, ctx.backend.as_ref(), &key, &job)
+                            .map_err(|e| e.to_string());
+                        if let (Some(c), Some(k)) = (&cache, k) {
+                            c.lock().expect("cache").insert(k, r.clone());
+                        }
+                        (r, t0.elapsed(), false)
+                    };
                     let at = self.now + self.prove_delay_ms;
-                    self.enqueue(at, i, Msg::Computed { id: job.id, result });
+                    if let Some(pool) = self.workers.clone() {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let lanes = self.lanes(&pool);
+                        let _ = lanes.send(Box::new(move || {
+                            let _ = tx.send(pool.install(run));
+                        }));
+                        self.ticket += 1;
+                        self.tickets.insert(self.ticket, rx);
+                        let ticket = self.ticket;
+                        self.enqueue(at, i, Msg::PendingCompute { id: jid, ticket });
+                    } else {
+                        let (result, wall, cached) = run();
+                        self.log_done(i, jid, &result, wall, cached);
+                        self.enqueue(at, i, Msg::Computed { id: jid, result });
+                    }
                 }
                 Action::Verify { id, job } => {
-                    // Checked "in a worker": inline here (deterministic), reported after a delay.
-                    let ok = job.run(&self.nodes[i].node.ctx);
+                    // Checked "in a worker", reported after a delay.
                     let at = self.now + self.verify_delay_ms;
-                    self.enqueue(at, i, Msg::Verified { id, ok });
+                    if let Some(pool) = &self.workers {
+                        let ctx = self.nodes[i].node.ctx.clone();
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        pool.spawn(move || {
+                            let _ = tx.send(job.run(&ctx));
+                        });
+                        self.ticket += 1;
+                        self.vtickets.insert(self.ticket, rx);
+                        let ticket = self.ticket;
+                        self.enqueue(at, i, Msg::PendingVerify { id, ticket });
+                    } else {
+                        let ok = job.run(&self.nodes[i].node.ctx);
+                        self.enqueue(at, i, Msg::Verified { id, ok });
+                    }
                 }
-                Action::Validate { .. } | Action::Peering { .. } | Action::Ui(_) => {}
+                Action::Ui(ev) => {
+                    let now = self.now;
+                    if let Some(log) = &mut self.log {
+                        log.push(NetLog::Ui { node: i, ev, at: now });
+                    }
+                }
+                Action::Validate { .. } | Action::Peering { .. } => {}
             }
         }
+    }
+
+    /// The job lanes: `job_lanes` threads taking proving jobs in order.
+    fn lanes(&mut self, _pool: &Arc<rayon::ThreadPool>) -> std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>> {
+        if let Some(l) = &self.lanes {
+            return l.clone();
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let rx = Arc::new(Mutex::new(rx));
+        for i in 0..self.job_lanes.max(1) {
+            let rx = rx.clone();
+            std::thread::Builder::new()
+                .name(format!("simnet-lane-{i}"))
+                .spawn(move || {
+                    loop {
+                        let job = rx.lock().expect("lane").recv();
+                        match job {
+                            Ok(f) => f(),
+                            Err(_) => return,
+                        }
+                    }
+                })
+                .expect("lane thread");
+        }
+        self.lanes = Some(tx.clone());
+        tx
+    }
+
+    fn log_done(&mut self, node: usize, id: u64, r: &Result<Vec<u8>, String>, wall: Duration, cached: bool) {
+        let at = self.now;
+        if let Some(log) = &mut self.log {
+            let bytes = r.as_ref().map(|b| b.len()).unwrap_or(0);
+            log.push(NetLog::JobDone { node, id, ok: r.is_ok(), wall, bytes, cached, at });
+        }
+    }
+
+    /// Jobs started and not yet delivered.
+    pub fn jobs_in_flight(&self) -> usize {
+        self.tickets.len()
     }
 
     /// Runs until simulated time `t_end`.
@@ -333,6 +551,18 @@ impl SimNet {
                     Msg::Failed { peer, local_id } => self.deliver(to, Event::RequestFailed { peer, id: local_id }),
                     Msg::Computed { id, result } => self.deliver(to, Event::ComputeDone { id, result }),
                     Msg::Verified { id, ok } => self.deliver(to, Event::VerifyDone { id, ok }),
+                    Msg::PendingCompute { id, ticket } => {
+                        let rx = self.tickets.remove(&ticket).expect("ticket");
+                        let (result, wall, cached) =
+                            rx.recv().unwrap_or_else(|_| (Err("worker died".into()), Duration::ZERO, false));
+                        self.log_done(to, id, &result, wall, cached);
+                        self.deliver(to, Event::ComputeDone { id, result })
+                    }
+                    Msg::PendingVerify { id, ticket } => {
+                        let rx = self.vtickets.remove(&ticket).expect("ticket");
+                        let ok = rx.recv().unwrap_or(false);
+                        self.deliver(to, Event::VerifyDone { id, ok })
+                    }
                 }
             } else {
                 let i = next_wake.expect("wake").1;

@@ -29,9 +29,23 @@ pub enum VotePolicy {
     RejectAll,
 }
 
+/// Rewrites a zone state (adversary tests: "fake physics" with re-derived roots).
+#[derive(Clone)]
+pub struct TamperFn(pub Arc<dyn Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync>);
+
+impl std::fmt::Debug for TamperFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TamperFn")
+    }
+}
+
 /// Misbehaviour for adversary and fault scenarios.
 #[derive(Debug, Clone, Default)]
 pub struct Adversary {
+    /// Mint the next block of `zone` at or after `slot` with the honest state rewritten by `tamper`
+    /// and every root and output re-derived from it (a consistent but false transition); once.
+    pub tamper_at: Option<(ZoneId, u64)>,
+    pub tamper: Option<TamperFn>,
     /// Mint a block with a wrong state root at `(zone, slot)`.
     pub corrupt_at: Option<(ZoneId, u64)>,
     /// Mint two different blocks at `(zone, slot)`.
@@ -40,6 +54,8 @@ pub struct Adversary {
     pub forge_input_at: Option<(ZoneId, u64)>,
     /// Never prove or submit proof commitments for `(zone, commit slot)`.
     pub withhold_proofs: Option<(ZoneId, u64)>,
+    /// Never prove or submit proof commitments for `zone`'s commit slots in `[from, to]`.
+    pub withhold_range: Option<(ZoneId, u64, u64)>,
     /// Send a junk proof commitment and junk shares for every zone commitment as soon as
     /// it is pooled, instead of real ones.
     pub junk_proofs: bool,
@@ -77,6 +93,9 @@ pub struct NodeConfig {
     /// Replace archived leaf proofs of aggregated, final commitments by the aggregate
     /// (INV-STENCIL-AGG-5).
     pub prune_aggregated: bool,
+    /// Drop block bodies (with their proofs) this many slots behind finality, every beacon
+    /// height (needs `keep_blocks = false`; for in-process labs, not real nodes).
+    pub body_keep_slots: Option<u64>,
 }
 
 impl NodeConfig {
@@ -94,6 +113,7 @@ impl NodeConfig {
             aggregator: false,
             agg_min_age: 0,
             prune_aggregated: true,
+            body_keep_slots: None,
         }
     }
 }

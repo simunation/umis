@@ -24,6 +24,7 @@
 pub mod air;
 pub mod devnet;
 pub mod init;
+pub mod lab;
 pub mod render;
 pub mod summary;
 
@@ -535,8 +536,10 @@ impl ZoneTask for Stencil2d {
         if p.point[2] != 0 || p.point[0] < 0 || p.point[1] < 0 {
             return bad(format!("point {:?} must be (x ≥ 0, y ≥ 0, 0)", p.point));
         }
-        if p.genesis_region.iter().any(|r| *r < 0) || p.pattern > 1 {
-            return bad("a non-negative genesis region and pattern 0 or 1".into());
+        let lab_ok =
+            lab::is_lab_pattern(p) && matches!(p.rule, RuleId::Lbm { .. }) && lab::preroll(p) <= lab::MAX_PREROLL;
+        if p.genesis_region.iter().any(|r| *r < 0) || (p.pattern > 1 && !lab_ok) {
+            return bad("a non-negative genesis region and pattern 0 or 1 (LBM: or the lab scene 2)".into());
         }
         if p.halo() == 0 || p.halo() > p.n() {
             return bad("k·radius must be in 1..=n".into());

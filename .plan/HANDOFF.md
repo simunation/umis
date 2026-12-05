@@ -104,13 +104,21 @@ aggregation default because it is ~1.6× faster with half-size proofs; U101 kept
 aggregation leaves use one strip per zone (2026-11-21) · local P3R patches OK (2026-11-22) · local p3-batch-stark degree-cache patch OK (2026-11-23) · J101 = 60 queries ·
 `koalabear-agg` is a secure config · stencil beacon fully stateless incl. `outputs_root` (S6b `d_faces`, 2026-11-24). · LogUp budget up to `blowup + 1` and layer-1 Horner packing 8 (2026-11-25) · archives replace aggregated leaf proofs by the
 aggregate (INV-STENCIL-AGG-5) · work rewards exist but default to 0, amounts are the owner's call and `agg_reward` needs aggregator binding first
-(AGG-6) · layer-1 round 2 (narrower LBM leaf) measured, not built (2026-12-01).
+(AGG-6) · layer-1 round 2 (narrower LBM leaf) measured, not built (2026-12-01) · minters keep their own output bundles (bug fix,
+2026-12-05) · the lab uses full nodes as provers (no members) and an honest observer `p0`.
 
 ## Owner constraint (2026-11-21)
 
 life2d and water3d are frozen toys; build a generic local-rule (stencil) framework with fast toy examples. See
 ROADMAP §0. **Native only** (2026-11-22): no browser participants; new code need not build for wasm. Simulation
 fit and the degree intuition: `docs/simulation-fit.md`.
+
+## Fluid Lab (2026-12-05)
+
+`crates/umis-lab` + `docs/lab.md`: interactive LBM world on SimNet with real STARK provers, attacks, ledger, rewind,
+web dashboard (`cargo run --release -p umis-lab`, port 18432). Kill it by name with `pgrep -x umis-lab` (a `pkill -f`
+pattern also matches the calling shell). Screenshots: headless Chrome via `web/node_modules/playwright` with
+`executablePath: /usr/bin/google-chrome` (the Chrome extension is not connected here).
 
 ## Next action
 
