@@ -174,6 +174,11 @@ impl Node {
         self.check_pc_candidates();
         self.refresh_following(now, out);
         out.push(Action::Ui(UiEvent::BeaconHead { slot: e, height: head.height, hash: head.hash.short() }));
+        if let Some(k) = self.cfg.body_keep_slots
+            && !self.cfg.keep_blocks
+        {
+            self.chain.drop_bodies(k);
+        }
         if head.height % 8 == 0 {
             self.prune_aggregated_proofs();
             self.chain.prune(self.ctx.p.unbonding + 4 * self.ctx.p.anchor_depth + 8, self.cfg.keep_blocks);
@@ -316,9 +321,15 @@ impl Node {
     }
 
     fn withholding(&self, z: ZoneId, j: u64) -> bool {
-        let Some((wz, we)) = self.cfg.adversary.withhold_proofs else { return false };
         let Some(zone) = self.head_state().zones.get(&z) else { return false };
-        wz == z && self.ctx.timing(zone.slot_ticks).commit_slot_of(j) == we
+        let ce = self.ctx.timing(zone.slot_ticks).commit_slot_of(j);
+        self.withholds(z, ce)
+    }
+
+    fn withholds(&self, z: ZoneId, ce: u64) -> bool {
+        let a = &self.cfg.adversary;
+        a.withhold_proofs == Some((z, ce))
+            || a.withhold_range.is_some_and(|(wz, f, t)| wz == z && (f..=t).contains(&ce))
     }
 
     fn after_accept(&mut self, _now: u64, z: ZoneId, hash: Hash, out: &mut Vec<Action>) {
@@ -343,7 +354,9 @@ impl Node {
                 }
             }
         }
-        if self.cfg.adversary.withhold_proofs.is_some() && self.withholding(z, entry.end - 1) {
+        if (self.cfg.adversary.withhold_proofs.is_some() || self.cfg.adversary.withhold_range.is_some())
+            && self.withholding(z, entry.end - 1)
+        {
             return;
         }
         let eng = self.engines.get_mut(&z).expect("engine");
@@ -896,7 +909,7 @@ impl Node {
             .collect();
         for key in keys {
             let ce = key.1;
-            if self.cfg.adversary.withhold_proofs == Some(key) {
+            if self.withholds(key.0, key.1) {
                 continue;
             }
             let zc = self.zc_pool.get(&key).or_else(|| self.zc_awaiting.get(&key)).expect("pooled").clone();
@@ -967,7 +980,10 @@ impl Node {
 
     fn mint(&mut self, now: u64, z: ZoneId, j: u64, out: &mut Vec<Action>) {
         let adv = self.cfg.adversary.clone();
-        let variant = if adv.corrupt_at == Some((z, j)) {
+        let tamper = adv.tamper.is_some() && adv.tamper_at.is_some_and(|(tz, tj)| tz == z && j >= tj);
+        let variant = if tamper {
+            MintVariant::Tamper
+        } else if adv.corrupt_at == Some((z, j)) {
             MintVariant::CorruptState
         } else if adv.forge_input_at == Some((z, j)) {
             MintVariant::ForgeInput
@@ -976,14 +992,25 @@ impl Node {
         };
         let votes: Vec<SignedVote> = self.vote_pool.get(&z).map(|m| m.values().cloned().collect()).unwrap_or_default();
         let eng = self.engines.get_mut(&z).expect("engine");
-        let Some((block, ex)) = eng.mint(&self.ctx, &self.chain, &self.cfg.key, &self.inputs, &votes, j, variant)
+        let Some((block, ex)) =
+            eng.mint(&self.ctx, &self.chain, &self.cfg.key, &self.inputs, &votes, j, variant, adv.tamper.as_ref())
         else {
             return;
         };
+        if variant == MintVariant::Tamper {
+            // once: the next block this node mints for the zone from that slot on
+            self.cfg.adversary.tamper_at = None;
+        }
         self.stats.minted += 1;
         out.push(Action::Ui(UiEvent::Minted { zone: z, slot: j }));
         let bundle = exec::output_bundle(&block.signed, &ex.outputs, &block.inputs);
         self.publish(Topic::ZoneBlock(z), &Gossip::ZoneBlock(Box::new((*block).clone())), out);
+        // Gossip never comes back to its sender: keep our own outputs, or the next block we
+        // mint for a neighbouring zone would consume a stale input and hold (one node often
+        // mints several zones, e.g. full nodes as fallback minters).
+        if variant == MintVariant::Honest {
+            self.inputs.insert(bundle.clone());
+        }
         self.publish(Topic::ZoneOut(z), &Gossip::Output(Box::new(bundle)), out);
         if adv.equivocate_at == Some((z, j)) {
             let eng = self.engines.get_mut(&z).expect("engine");
@@ -993,7 +1020,7 @@ impl Node {
                 eng.entries.remove(&entry.hash);
             }
             if let Some((b2, ex2)) =
-                eng.mint(&self.ctx, &self.chain, &self.cfg.key, &self.inputs, &[], j, MintVariant::HoldInputs)
+                eng.mint(&self.ctx, &self.chain, &self.cfg.key, &self.inputs, &[], j, MintVariant::HoldInputs, None)
                 && b2.hash() != block.hash()
             {
                 let bundle2 = exec::output_bundle(&b2.signed, &ex2.outputs, &b2.inputs);
@@ -1004,7 +1031,7 @@ impl Node {
             let eng = self.engines.get_mut(&z).expect("engine");
             let _ = eng.on_block(&self.ctx, &self.chain, block.clone(), true);
         }
-        if variant == MintVariant::Honest && !self.withholding(z, j) {
+        if matches!(variant, MintVariant::Honest | MintVariant::Tamper) && !self.withholding(z, j) {
             let eng = self.engines.get_mut(&z).expect("engine");
             let outs = eng.make_shares(&self.ctx, &self.chain, &self.cfg.key, &block.hash(), false, &mut self.next_job);
             self.dispatch_proofs(z, outs, out);

@@ -2,7 +2,7 @@
 //! registry and proof backend, a cache of prepared zone instances, and the
 //! signature verifier. One `Ctx` can be shared by many nodes (SimNet does).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::{Arc, Mutex};
 use umis_core::genesis::{ChainParams, Genesis};
@@ -10,7 +10,7 @@ use umis_core::time::{TimeGrid, ZoneTiming};
 use umis_core::{Hash, NodeId, Signature};
 use umis_proof::ProofBackend;
 use umis_task::topology::{Coupling, Lattice3d, LayerId};
-use umis_task::{TaskRegistry, ZoneInstance};
+use umis_task::{Bytes, TaskRegistry, ZoneInstance};
 
 /// Verifies ed25519 signatures; SimNet plugs in a shared memoizing one.
 pub trait SigVerifier: Send + Sync {
@@ -72,6 +72,7 @@ pub struct Ctx {
     /// proof is ~200 KB, and block building re-applies bodies many times).
     addresses: Mutex<HashMap<(usize, u64, u64), Hash>>,
     fp_keys: (RandomState, RandomState),
+    memo_exec: bool,
 }
 
 impl Ctx {
@@ -101,7 +102,16 @@ impl Ctx {
             failed: Mutex::new(HashMap::new()),
             addresses: Mutex::new(HashMap::new()),
             fp_keys: (RandomState::new(), RandomState::new()),
+            memo_exec: false,
         }
+    }
+
+    /// Memoize zone execution (`step`, `outputs`, `state_root`, `state_witness`) in this context's
+    /// instances, keyed by keccak of their inputs. For in-process networks (SimNet, the lab), where
+    /// every node shares one `Ctx` and would otherwise re-execute each zone block once per node.
+    pub fn with_exec_memo(mut self) -> Self {
+        self.memo_exec = true;
+        self
     }
 
     pub fn with_verifier(mut self, v: Arc<dyn SigVerifier>) -> Self {
@@ -268,7 +278,10 @@ impl Ctx {
             return Ok(i.clone());
         }
         let task = self.tasks.get(task_id).map_err(|e| e.to_string())?;
-        let inst = task.instantiate(params, &self.genesis.seed).map_err(|e| e.to_string())?;
+        let mut inst = task.instantiate(params, &self.genesis.seed).map_err(|e| e.to_string())?;
+        if self.memo_exec {
+            inst = Arc::new(MemoInstance::new(inst));
+        }
         self.instances.lock().expect("instances").insert(*params_hash, inst.clone());
         Ok(inst)
     }
@@ -281,6 +294,103 @@ impl Ctx {
     /// `W_z` in ms.
     pub fn zone_window_ms(&self, slot_ticks: u64) -> u64 {
         self.timing(slot_ticks).fallback_window_ms(self.p.tick_ms, self.p.max_zone_rank)
+    }
+}
+
+/// A [`ZoneInstance`] whose pure functions are memoized by keccak of their inputs
+/// ([`Ctx::with_exec_memo`]).
+struct MemoInstance {
+    inner: Arc<dyn ZoneInstance>,
+    steps: Mutex<HashMap<Hash, Bytes>>,
+    outputs: Mutex<HashMap<Hash, BTreeMap<umis_task::PortId, Bytes>>>,
+    witnesses: Mutex<HashMap<Hash, Option<Bytes>>>,
+}
+
+impl MemoInstance {
+    fn new(inner: Arc<dyn ZoneInstance>) -> Self {
+        Self {
+            inner,
+            steps: Mutex::new(HashMap::new()),
+            outputs: Mutex::new(HashMap::new()),
+            witnesses: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+fn memo<V: Clone>(m: &Mutex<HashMap<Hash, V>>, k: Hash, f: impl FnOnce() -> V) -> V {
+    if let Some(v) = m.lock().expect("memo").get(&k) {
+        return v.clone();
+    }
+    let v = f();
+    let mut g = m.lock().expect("memo");
+    if g.len() > 4096 {
+        g.clear();
+    }
+    g.insert(k, v.clone());
+    v
+}
+
+impl ZoneInstance for MemoInstance {
+    fn task_id(&self) -> &str {
+        self.inner.task_id()
+    }
+    fn ports(&self) -> &[umis_task::PortSpec] {
+        self.inner.ports()
+    }
+    fn initial_state(&self, start_slot: u64) -> Bytes {
+        self.inner.initial_state(start_slot)
+    }
+    fn empty_input(&self, port: umis_task::PortId) -> Bytes {
+        self.inner.empty_input(port)
+    }
+    fn step(&self, state: &[u8], inputs: &BTreeMap<umis_task::PortId, Bytes>, slot: u64) -> umis_task::Result<Bytes> {
+        let mut parts: Vec<&[u8]> = vec![b"step", state];
+        let slot_b = slot.to_le_bytes();
+        let ports: Vec<[u8; 8]> = inputs.keys().map(|p| (*p as u64).to_le_bytes()).collect();
+        let lens: Vec<[u8; 8]> = inputs.values().map(|v| (v.len() as u64).to_le_bytes()).collect();
+        parts.push(&slot_b);
+        for ((p, l), v) in ports.iter().zip(&lens).zip(inputs.values()) {
+            parts.push(p);
+            parts.push(l);
+            parts.push(v);
+        }
+        let k = umis_core::keccak256_concat(&parts);
+        if let Some(v) = self.steps.lock().expect("memo").get(&k) {
+            return Ok(v.clone());
+        }
+        let v = self.inner.step(state, inputs, slot)?;
+        let mut g = self.steps.lock().expect("memo");
+        if g.len() > 4096 {
+            g.clear();
+        }
+        g.insert(k, v.clone());
+        Ok(v)
+    }
+    fn outputs(&self, state: &[u8]) -> umis_task::Result<BTreeMap<umis_task::PortId, Bytes>> {
+        let k = umis_core::keccak256_concat(&[b"outputs", state]);
+        if let Some(v) = self.outputs.lock().expect("memo").get(&k) {
+            return Ok(v.clone());
+        }
+        let v = self.inner.outputs(state)?;
+        let mut g = self.outputs.lock().expect("memo");
+        if g.len() > 4096 {
+            g.clear();
+        }
+        g.insert(k, v.clone());
+        Ok(v)
+    }
+    fn render(&self, state: &[u8]) -> umis_task::Result<umis_task::RenderGrid> {
+        self.inner.render(state)
+    }
+    fn strict_inputs(&self) -> bool {
+        self.inner.strict_inputs()
+    }
+    fn state_root(&self, state: &[u8]) -> Hash {
+        // already one keccak pass over the state: memoizing would cost as much
+        self.inner.state_root(state)
+    }
+    fn state_witness(&self, state: &[u8]) -> Option<Bytes> {
+        memo(&self.witnesses, umis_core::keccak256_concat(&[b"witness", state]), || self.inner.state_witness(state))
     }
 }
 

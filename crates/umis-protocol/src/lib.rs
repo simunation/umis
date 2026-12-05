@@ -13,5 +13,5 @@ pub mod types;
 pub mod zone;
 
 pub use ctx::Ctx;
-pub use node::{Action, Adversary, Command, Event, Node, NodeConfig, UiEvent, Validation, VotePolicy};
+pub use node::{Action, Adversary, Command, Event, Node, NodeConfig, TamperFn, UiEvent, Validation, VotePolicy};
 pub use types::Topic;

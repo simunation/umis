@@ -197,3 +197,34 @@ fn stencil_sw() {
 fn stencil_sw_stark() {
     ok("stencil-sw-stark", 20);
 }
+
+/// Full nodes mint every zone (no members): a node often mints a zone and its neighbour, and
+/// gossip never returns to its sender. Before minters kept their own output bundles, the next
+/// block consumed a stale neighbour input and held: zones advanced about every other slot.
+/// Now an honest lockstep world advances every zone slot (mutation-checked: without
+/// `self.inputs.insert(bundle)` in `Node::mint` the ratio is ~0.5).
+#[test]
+fn full_node_minters_advance_every_slot() {
+    let mut cfg = umis_simnet::SimConfig::stencil(1, "lbm");
+    cfg.region = Some([3, 2]);
+    cfg.members_per_zone = 0;
+    cfg.full_nodes = 4;
+    cfg.slot_ticks = vec![4];
+    let mut sim = umis_simnet::Sim::new(cfg);
+    sim.run_to_slot(10);
+    let a = sim.node(0);
+    let st = a.chain.head_state();
+    let e = sim.ctx.grid.beacon_slot_at(sim.net.now).unwrap_or(0);
+    let (_, anchor) = a.chain.anchor(e).expect("anchor");
+    for (z, zone) in st.zones.iter() {
+        let p: task_stencil::StencilParams = borsh::from_slice(&zone.params).expect("params");
+        let tip = a.engines[z].best_tip(&anchor, &a.chain).expect("tip");
+        let s = task_stencil::decode_state(&p, tip.state.as_ref().expect("state")).expect("state");
+        let slots = tip.end;
+        assert!(
+            s.generation + 3 >= slots,
+            "zone {z}: generation {} after {slots} slots (holds on stale own outputs)",
+            s.generation
+        );
+    }
+}
