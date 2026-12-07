@@ -295,6 +295,14 @@ Missing neighbours are the rule's boundary cells.
   against their concatenation. Tests `tests/multi.rs` (another node verifies; a foreign body or reordered members
   are rejected, mutation-checked).
 
+- **TASK-6 (regime, 2026-12-07):** an advance whose generations leave the rule's provable regime
+  (`AnyRule::provable_for`: LBM ρ and momentum bounds and 16-bit results, Gray–Scott and shallow-water ranges) is
+  refused by `ZoneTask::check_step`, so execution fails: honest nodes do not mint the slot, and a block that claims
+  it does not re-execute. Before, the integers wrapped and `encode_state` truncated them to 16 bits: a state every
+  node agreed on and no STARK could prove (a `MissingProof` rollback loop; with mock proofs it would have
+  finalized). Found when the lab scene at 378×252 went unstable. The zone then stalls (liveness), never commits
+  a wrong board. `tests/regime.rs` (mutation-checked: without the hook the out-of-regime step is accepted).
+
 Tests:
 - `tests/global.rs`: lockstep zones equal one monolithic world (3 rules, k = 1, 2), and the LBM demo stays
   provable for 400 generations;
