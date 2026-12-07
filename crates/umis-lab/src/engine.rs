@@ -36,6 +36,14 @@ pub struct LabConfig {
     pub seed: u64,
     /// Prove cache budget (GB) for rewinds.
     pub cache_gb: f64,
+    /// Zone slots (generations) per commitment = slots per leaf proof (2, 4 or 8; zone slot 4 ticks,
+    /// beacon slot `4 × this`).
+    #[serde(default = "default_spc")]
+    pub slots_per_commit: u64,
+}
+
+fn default_spc() -> u64 {
+    8
 }
 
 impl Default for LabConfig {
@@ -50,6 +58,7 @@ impl Default for LabConfig {
             proof_lag: 2,
             seed: 7,
             cache_gb: 6.0,
+            slots_per_commit: 8,
         }
     }
 }
@@ -61,7 +70,10 @@ impl LabConfig {
         c.n_loc = self.n;
         c.members_per_zone = 0;
         c.full_nodes = self.provers.max(2);
+        // 4-tick zone slots (1 s, minting windows of 250 ms); the beacon slot sets the commitment
+        // period: 2-tick zone slots made fallback races and cross-link rollbacks routine.
         c.slot_ticks = vec![4];
+        c.beacon_slot_ticks = 4 * self.slots_per_commit;
         c.proof_lag = self.proof_lag;
         c.pattern = 2 | (self.preroll.min(task_stencil::lab::MAX_PREROLL) << 8);
         match self.proof.as_str() {
@@ -87,6 +99,9 @@ impl LabConfig {
         }
         if !(2..=16).contains(&self.provers) || !(1..=8).contains(&self.threads) {
             return Err("2–16 provers and 1–8 worker threads".into());
+        }
+        if ![2, 4, 8].contains(&self.slots_per_commit) {
+            return Err("slots per commitment must be 2, 4 or 8".into());
         }
         if self.proof_lag == 0 || self.proof_lag > 8 {
             return Err("proof lag must be 1–8 beacon slots".into());
@@ -287,16 +302,20 @@ impl Engine {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(cfg.threads)
                 .thread_name(|i| format!("lab-prover-{i}"))
+                // wide traces (126² zones: 21,528 columns) overflow rayon's default 2 MB stacks
+                .stack_size(64 << 20)
                 .build()
                 .expect("pool"),
         ));
         sim.net.prove_cache = Some(cache);
-        sim.net.job_lanes = (cfg.threads / 3).clamp(1, 3);
+        // P100 jobs hold several GB each: one at a time (it still uses every worker thread)
+        sim.net.job_lanes = if cfg.proof == "p100" { 1 } else { (cfg.threads / 3).clamp(1, 3) };
         sim.net.log = Some(Vec::new());
-        sim.net.prove_delay_ms = 500;
+        sim.net.prove_delay_ms = 100;
         for n in sim.net.nodes.iter_mut() {
             n.node.cfg.keep_blocks = false;
             n.node.cfg.body_keep_slots = Some(1);
+            n.node.cfg.body_from_head = true;
             n.node.cfg.zone_keep_slots = 16;
         }
         sim.net.nodes[OBSERVER].label = "p0".into();
@@ -366,7 +385,7 @@ impl Engine {
             viscosity: (1.0 / omega - 0.5) / 3.0,
             beacon_slot_ms: p.beacon_slot_ticks * p.tick_ms,
             zone_slot_ms: zone_ms,
-            slots_per_beacon: p.beacon_slot_ticks / 4,
+            slots_per_beacon: self.cfg.slots_per_commit,
             catalogue: attacks::catalogue(),
             scenarios: attacks::scenarios(),
             proof_preset: match self.cfg.proof.as_str() {
@@ -428,6 +447,16 @@ impl Engine {
         self.step += 1;
         let t_end = self.sim.slot_start(0) + self.step * zone_ms;
         self.sim.net.run_until(t_end);
+        // Nodes prune zone history (blocks, states, stored proof shares) every 8 beacon heights;
+        // with 8-slot commitments of 126² zones that is ~20 GB of shares across the in-process
+        // nodes. Prune every step instead (the same rule, just more often).
+        for n in self.sim.net.nodes.iter_mut() {
+            let st = n.node.chain.head_state().clone();
+            let keep = n.node.cfg.zone_keep_slots;
+            for eng in n.node.engines.values_mut() {
+                eng.prune(&st, keep);
+            }
+        }
         let step_ms = t0.elapsed().as_millis() as u64;
         let logs = self.sim.net.log.as_mut().map(std::mem::take).unwrap_or_default();
         let mut events = Vec::new();
@@ -683,7 +712,10 @@ impl Engine {
             }
             // divergence from the monolithic reference
             let mut divergence = 0u32;
-            if let Some(refw) = self.reference_at(generation) {
+            // a zone without a live block yet has nothing to compare
+            if tip_hash.is_some()
+                && let Some(refw) = self.reference_at(generation)
+            {
                 for y in 0..n {
                     for x in 0..n {
                         if refw.cell(x0 + x, y0 + y) != board.cell(x, y) {
@@ -971,10 +1003,12 @@ pub fn run(shared: SharedRef, rx: std::sync::mpsc::Receiver<Control>, cfg: LabCo
             s.status.frames = s.frames.len();
             s.status.cache_mb = cache_mb;
             s.status.cache_hits = hits;
-            // keep memory bounded: old frames drop their full boards (fields stay)
+            // keep memory bounded: old frames drop their full boards (fields stay); ~1.5 GB of boards
             let len = s.frames.len();
-            if len > 1500 && len % 100 == 0 {
-                for f in s.frames.iter_mut().take(len - 1500) {
+            let per = s.frames.last().map(|f| f.boards.iter().map(|b| b.data.len() * 4).sum::<usize>()).unwrap_or(1);
+            let keep = (1_500_000_000 / per.max(1)).clamp(50, 1500);
+            if len > keep && len % 25 == 0 {
+                for f in s.frames.iter_mut().take(len - keep) {
                     if !f.boards.is_empty() {
                         let mut g = (**f).clone();
                         g.boards.clear();

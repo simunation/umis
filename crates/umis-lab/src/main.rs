@@ -41,6 +41,9 @@ struct Args {
     preroll: u32,
     #[arg(long, default_value_t = 2)]
     proof_lag: u64,
+    /// Generations per commitment (= slots per leaf proof): 2, 4 or 8.
+    #[arg(long, default_value_t = 8)]
+    slots_per_commit: u64,
     #[arg(long, default_value_t = 7)]
     seed: u64,
     /// Start playing at once.
@@ -62,7 +65,16 @@ const APP_JS: &str = include_str!("../web/app.js");
 const STYLE: &str = include_str!("../web/style.css");
 
 fn main() {
-    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::new("error")).init();
+    // glibc keeps one malloc arena per thread and holds freed proof buffers (GBs each) in them:
+    // P100 runs peaked at 75 GB RSS. Two arenas keep the peak near the live set.
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        use std::os::unix::process::CommandExt;
+        let exe = std::env::current_exe().expect("exe");
+        let err = std::process::Command::new(exe).args(std::env::args_os().skip(1)).env("MALLOC_ARENA_MAX", "2").exec();
+        eprintln!("umis-lab: re-exec failed: {err}");
+    }
+    let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| "error".into());
+    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::new(filter)).init();
     let a = Args::parse();
     let region: Vec<i32> = a.region.split(',').filter_map(|x| x.trim().parse().ok()).collect();
     let cfg = LabConfig {
@@ -74,6 +86,7 @@ fn main() {
         preroll: a.preroll,
         proof_lag: a.proof_lag,
         seed: a.seed,
+        slots_per_commit: a.slots_per_commit,
         ..LabConfig::default()
     };
     if let Err(e) = cfg.validate() {

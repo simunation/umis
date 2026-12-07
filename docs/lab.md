@@ -93,7 +93,24 @@ nodes, events, attack ledger), `/api/field/{i}` (i16 LE ρ−1, u_x, u_y per cel
 "step" (count) | "speed" (ms) | "rewind" (frame) | "reset" (config) | "inject" (attack: kind, zone, node) |
 "scenario" (name)}`.
 
+## Settings for speed (2026-12-07)
+
+`--slots-per-commit 8` (default) proves 8 generations per leaf: zone slots stay 4 ticks and the beacon slot is
+`4 × slots` ticks (halving the zone slot instead made the 125 ms minting windows race the 20–120 ms latency:
+forks, cross-link rollbacks). `--n 126` fills the 64-row trace (leaf P100 per cell 0.31 → 0.047 ms with 8 slots,
+`NEXT.md` item 12). The pool threads have 64 MB stacks (126² traces overflowed 2 MB), the process runs with
+`MALLOC_ARENA_MAX=2` (re-exec), and P100 proves one leaf at a time. P100 still needs **> 40 GB**: every in-process node keeps
+its own copy of each proof commitment (8-slot 126² proofs are ~170 MB), growing ~17 GB per proving burst to ~56 GB
+on 3×2 zones of 126² with 8 provers (measured 2026-12-07; block bodies now drop right behind the head, engines prune
+every step; the rest sits in per-node proof pools). Use the test preset for big worlds, or P100 with ≤ 4 provers
+and few zones. A real node holds one copy.
+
 ## Found while building it
+
+- **Lab scene instability → out-of-regime truncation** (fixed, stencil-spec TASK-6): scaling the scene with the
+  world raised the Reynolds number until the explicit scheme blew up; populations wrapped and `encode_state`
+  truncated them, a state every node agreed on but no STARK could prove. The scene now keeps fixed feature sizes
+  (stable 1,500 generations on 192×128 … 504×252), and the task refuses steps outside the provable regime.
 
 - **Minters did not keep their own output bundles** (fixed, `Node::mint`): gossip never returns to its sender, so a
   node minting a zone and then a neighbouring zone consumed a stale input and the neighbour held. With full nodes as

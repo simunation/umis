@@ -919,7 +919,7 @@ $('#b-settings').onclick = () => {
   const f = $('#cfg');
   f.rx.value = c.region ? c.region[0] : 6; f.ry.value = c.region ? c.region[1] : 4; f.n.value = c.n || 32;
   f.proof.value = c.proof || 'test'; f.provers.value = c.provers || 8; f.threads.value = c.threads || 8;
-  f.preroll.value = c.preroll ?? 300; f.proof_lag.value = c.proof_lag || 2; f.seed.value = c.seed ?? 7;
+  f.preroll.value = c.preroll ?? 300; f.proof_lag.value = c.proof_lag || 2; f.seed.value = c.seed ?? 7; f.spc.value = c.slots_per_commit || 8;
   estimate();
   $('#dlg').showModal();
 };
@@ -936,7 +936,7 @@ function estimate() {
 $('#dlg').addEventListener('close', () => {
   if ($('#dlg').returnValue !== 'ok') return;
   const f = $('#cfg');
-  const config = { region: [+f.rx.value, +f.ry.value], n: +f.n.value, proof: f.proof.value, provers: +f.provers.value, threads: +f.threads.value, preroll: +f.preroll.value, proof_lag: +f.proof_lag.value, seed: +f.seed.value, cache_gb: 6 };
+  const config = { region: [+f.rx.value, +f.ry.value], n: +f.n.value, proof: f.proof.value, provers: +f.provers.value, threads: +f.threads.value, preroll: +f.preroll.value, proof_lag: +f.proof_lag.value, seed: +f.seed.value, cache_gb: 6, slots_per_commit: +f.spc.value };
   control({ op: 'reset', config });
   toast('building a new world…', true);
 });
