@@ -89,6 +89,7 @@ fn stark_bad_shares() {
 fn stencil_agg_deferred() {
     ok("stencil-agg-deferred", 20);
     ok("stencil-agg-deferred-junk", 20);
+    ok("stencil-agg-checkpoints", 20);
 }
 
 #[test]

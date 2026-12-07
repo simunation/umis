@@ -53,6 +53,7 @@ pub enum Scenario {
     StencilAggJunk,
     StencilAggDeferred,
     StencilAggDeferredJunk,
+    StencilAggCheckpoints,
     StencilGs,
     StencilGsStark,
     StencilSw,
@@ -77,7 +78,7 @@ pub const LIFE: [&str; 13] = [
 ];
 
 /// The generic local-rule scenarios (`task-stencil`).
-pub const STENCIL: [&str; 15] = [
+pub const STENCIL: [&str; 16] = [
     "stencil-life",
     "stencil-heat",
     "stencil-lbm",
@@ -89,6 +90,7 @@ pub const STENCIL: [&str; 15] = [
     "stencil-agg-junk",
     "stencil-agg-deferred",
     "stencil-agg-deferred-junk",
+    "stencil-agg-checkpoints",
     "stencil-gs",
     "stencil-gs-stark",
     "stencil-sw",
@@ -154,6 +156,7 @@ impl std::str::FromStr for Scenario {
             "stencil-agg-junk" => Scenario::StencilAggJunk,
             "stencil-agg-deferred" => Scenario::StencilAggDeferred,
             "stencil-agg-deferred-junk" => Scenario::StencilAggDeferredJunk,
+            "stencil-agg-checkpoints" => Scenario::StencilAggCheckpoints,
             "stencil-gs" => Scenario::StencilGs,
             "stencil-gs-stark" => Scenario::StencilGsStark,
             "stencil-sw" => Scenario::StencilSw,
@@ -262,6 +265,36 @@ pub fn run(s: Scenario, seed: u64, slots: u64) -> Outcome {
             cfg.proof_reward = 3;
             cfg.agg_reward = 2;
             agg_deferred(cfg, slots.clamp(20, 40), s == Scenario::StencilAggDeferredJunk)
+        }
+        Scenario::StencilAggCheckpoints => {
+            // Aggregate only every second commitment (genesis `agg_every = 2`).
+            let mut cfg = SimConfig::stencil(seed, "heat");
+            cfg.stark_config = Some("koalabear-agg-test".into());
+            cfg.agg_lag = 8;
+            cfg.agg_every = 2;
+            let mut o = agg_deferred(cfg, slots.clamp(20, 40), false);
+            let p = o.sim.ctx.p.clone();
+            // Aggregates on the archive's chain (aggregated entries leave the state once settled).
+            let a = o.sim.node(o.sim.archive);
+            let mut all = Vec::new();
+            for b in a.chain.canonical().filter_map(|e| e.block.as_ref()) {
+                for pc in &b.body.proof_commitments {
+                    let proofs: Vec<&[u8]> = pc.proofs.iter().map(|x| x.as_slice()).collect();
+                    let task = &a.chain.head_state().zones[&pc.pc.zone].task_id;
+                    if o.sim.ctx.backend.is_aggregate(task, &proofs) {
+                        all.push(pc.pc.beacon_slot);
+                    }
+                }
+            }
+            if let Some(e) = all.iter().find(|e| !p.agg_checkpoint(**e)) {
+                o.report.violations.push(format!("commitment {e} aggregated off the checkpoints"));
+            }
+            if all.is_empty() {
+                o.report.violations.push("no checkpoint was aggregated".into());
+            }
+            let made: u64 = o.sim.net.nodes.iter().map(|n| n.node.stats.aggregates_made).sum();
+            println!("  aggregate proof commitments on chain {} (all checkpoints; aggregates made {made})", all.len());
+            o
         }
         Scenario::StencilAggJunk => {
             let mut cfg = SimConfig::stencil(seed, "lbm");

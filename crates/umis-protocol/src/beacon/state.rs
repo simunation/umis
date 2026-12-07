@@ -163,6 +163,7 @@ impl CommitInfo {
     /// proven (or settled) `L_agg` slots ago at most, not yet aggregated.
     pub fn agg_open(&self, p: &umis_core::genesis::ChainParams, e: u64) -> bool {
         p.agg_lag > 0
+            && p.agg_checkpoint(self.e)
             && !self.aggregated
             && self.proven_at > 0
             && matches!(self.status, CommitStatus::Proven | CommitStatus::Settled)

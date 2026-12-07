@@ -38,6 +38,12 @@ pub struct ChainParams {
     pub proof_reward: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub agg_reward: u64,
+    /// Aggregate only checkpoint commitments: commit slots `e` with `(e + 1) mod agg_every = 0`
+    /// (0 or 1: every commitment). Other commitments have no aggregation window (the beacon
+    /// rejects aggregates for them and settles them without keeping their InputRefs open).
+    /// Omitted from the genesis JSON when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub agg_every: u64,
     /// `δ`: clock tolerance in ms.
     pub clock_tolerance_ms: u64,
     /// `E_hb`: heartbeat timeout in beacon slots.
@@ -64,6 +70,13 @@ fn is_zero(x: &u64) -> bool {
     *x == 0
 }
 
+impl ChainParams {
+    /// Whether aggregators aggregate the commitment of commit slot `e` (`agg_every`).
+    pub fn agg_checkpoint(&self, e: u64) -> bool {
+        self.agg_every <= 1 || (e + 1).is_multiple_of(self.agg_every)
+    }
+}
+
 impl Default for ChainParams {
     fn default() -> Self {
         Self {
@@ -77,6 +90,7 @@ impl Default for ChainParams {
             agg_lag: 0,
             proof_reward: 0,
             agg_reward: 0,
+            agg_every: 0,
             clock_tolerance_ms: 500,
             heartbeat_timeout: 10,
             min_stake: 100,

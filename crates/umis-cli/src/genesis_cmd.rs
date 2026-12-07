@@ -80,6 +80,9 @@ pub struct GenesisArgs {
     /// Issued to the signer of each aggregate that replaces a commitment's leaf proofs (0: none).
     #[arg(long, default_value_t = 0)]
     pub agg_reward: u64,
+    /// Aggregate only every N-th commitment (checkpoints; 0 or 1: every commitment).
+    #[arg(long, default_value_t = 0)]
+    pub agg_every: u64,
 }
 
 pub fn now_ms() -> u64 {
@@ -107,6 +110,7 @@ pub fn genesis(a: GenesisArgs) -> anyhow::Result<()> {
     params.agg_lag = a.agg_lag;
     params.proof_reward = a.proof_reward;
     params.agg_reward = a.agg_reward;
+    params.agg_every = a.agg_every;
     let mut g = match a.task.as_str() {
         "water" => {
             anyhow::ensure!(a.slot_ticks.len() == 4, "--slot-ticks needs 4 values");

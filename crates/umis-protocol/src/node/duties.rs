@@ -177,7 +177,11 @@ impl Node {
         if let Some(k) = self.cfg.body_keep_slots
             && !self.cfg.keep_blocks
         {
-            self.chain.drop_bodies(k);
+            if self.cfg.body_from_head {
+                self.chain.drop_bodies_behind_head(k);
+            } else {
+                self.chain.drop_bodies(k);
+            }
         }
         if head.height % 8 == 0 {
             self.prune_aggregated_proofs();
@@ -532,6 +536,7 @@ impl Node {
                 let key = (*z, c.e);
                 let rank = agg_rank(&full, *z, c.e, &self.me);
                 if c.agg_open(&self.ctx.p, e)
+                    && self.ctx.p.agg_checkpoint(c.e)
                     && c.proven_at + self.cfg.agg_min_age + agg_delay(rank, self.ctx.p.agg_lag) <= e
                     && !self.agg_sent.contains(&key)
                     && !self.agg_pool.contains_key(&key)

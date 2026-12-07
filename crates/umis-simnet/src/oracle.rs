@@ -104,6 +104,11 @@ pub fn check(sim: &Sim, live_from: u64, live_until: u64, max_gap: u64) -> Report
         let valid: Vec<_> = list.iter().filter(|c| c.status != CommitStatus::Invalid).collect();
         r.invalidated += list.iter().filter(|c| c.status == CommitStatus::Invalid).count();
         for w in valid.windows(2) {
+            // Settled commitments leave the state at different times (an open aggregation window
+            // keeps one longer, `agg_every`): only neighbours in commit-slot order must link.
+            if w[1].e != w[0].e + t.commit_period() {
+                continue;
+            }
             if w[0].to_slot != w[1].from_slot || w[0].state_root != w[1].prev_state_root {
                 r.violations.push(format!("zone {z}: commitments {} and {} do not link", w[0].e, w[1].e));
             }
