@@ -305,6 +305,18 @@ impl BeaconChain {
     pub fn drop_bodies(&mut self, keep_slots: u64) {
         let Some(fslot) = self.finalized().slot else { return };
         let cut = fslot.saturating_sub(keep_slots);
+        self.drop_bodies_before(cut);
+    }
+
+    /// Drops the bodies (with their proofs) of applied blocks older than `keep_slots` behind the
+    /// head. States stay, so fork choice and rollbacks still work; only for nodes that never
+    /// serve blocks (in-process labs, where finality trails the head by several slots).
+    pub fn drop_bodies_behind_head(&mut self, keep_slots: u64) {
+        let Some(h) = self.head().slot else { return };
+        self.drop_bodies_before(h.saturating_sub(keep_slots));
+    }
+
+    fn drop_bodies_before(&mut self, cut: u64) {
         for e in self.entries.values_mut() {
             if e.slot.is_some_and(|s| s < cut) {
                 e.block = None;

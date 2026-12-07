@@ -131,6 +131,29 @@ macro_rules! each {
     };
 }
 
+impl AnyRule {
+    /// Whether `k` generations of the extended board `ext` stay in the rule's provable regime
+    /// (rules without one: always).
+    pub fn provable_for(&self, ext: &Grid, k: usize) -> bool {
+        let mut g = ext.clone();
+        for t in 0..k {
+            let ok = match self {
+                AnyRule::Lbm(r) => r.provable(&g),
+                AnyRule::GrayScott(r) => r.provable(&g),
+                AnyRule::Shallow(r) => r.provable(&g),
+                AnyRule::Life(_) | AnyRule::Heat(_) => true,
+            };
+            if !ok {
+                return false;
+            }
+            if t + 1 < k {
+                g = g.evolve(self, 1);
+            }
+        }
+        true
+    }
+}
+
 impl Rule for AnyRule {
     fn spec(&self) -> Spec {
         each!(self, r => r.spec())
@@ -594,6 +617,22 @@ impl ZoneTask for Stencil2d {
 
     fn step(ctx: &Ctx, s: &State, i: &Self::Inputs, slot: u64) -> State {
         apply(ctx, s, &decide(ctx, s, i, slot), slot)
+    }
+
+    /// An advance whose generations leave the rule's provable regime (LBM: ρ, momentum; Gray–Scott,
+    /// shallow water: their ranges) is refused: its integers would wrap and `encode_state` would
+    /// truncate them to 16 bits, a state every node agrees on but no STARK can prove.
+    fn check_step(ctx: &Ctx, s: &State, i: &Self::Inputs, slot: u64) -> umis_task::Result<()> {
+        if let Decision::Advance { ext } = decide(ctx, s, i, slot)
+            && !ctx.rule.provable_for(&ext, ctx.p.k())
+        {
+            return Err(TaskError::State(format!(
+                "generation {}: the step leaves the {} rule's provable regime",
+                s.generation,
+                ctx.p.rule.name()
+            )));
+        }
+        Ok(())
     }
 
     fn outputs(ctx: &Ctx, s: &State) -> BTreeMap<PortId, Bytes> {

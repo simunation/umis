@@ -30,6 +30,11 @@ pub struct SimConfig {
     /// Genesis work rewards (INV-STENCIL-AGG-6).
     pub proof_reward: u64,
     pub agg_reward: u64,
+    /// Genesis `agg_every` (aggregate only checkpoint commitments).
+    pub agg_every: u64,
+    /// Genesis `beacon_slot_ticks` override (0: default 16). With 4-tick zone slots, 32 gives
+    /// 8 zone slots per commitment without shrinking the minting windows.
+    pub beacon_slot_ticks: u64,
     pub model: NetModel,
     /// Add the test-only `probe` layer coupled to water's top face.
     pub probe_layer: bool,
@@ -60,6 +65,8 @@ impl SimConfig {
             agg_lag: 0,
             proof_reward: 0,
             agg_reward: 0,
+            agg_every: 0,
+            beacon_slot_ticks: 0,
             model: NetModel::default(),
             probe_layer: false,
             proof_backend: "mock".into(),
@@ -164,6 +171,10 @@ impl Sim {
             o.params.agg_lag = cfg.agg_lag;
             o.params.proof_reward = cfg.proof_reward;
             o.params.agg_reward = cfg.agg_reward;
+            o.params.agg_every = cfg.agg_every;
+            if cfg.beacon_slot_ticks > 0 {
+                o.params.beacon_slot_ticks = cfg.beacon_slot_ticks;
+            }
             task_stencil::devnet::devnet_genesis(o)
         } else if cfg.task == "life" {
             let mut o = task_life2d::devnet::LifeOptions::new(seed, GENESIS_MS, faucet.node_id());

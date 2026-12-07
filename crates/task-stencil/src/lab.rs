@@ -31,13 +31,16 @@ pub fn preroll(p: &StencilParams) -> u32 {
 fn scene_velocity(w: f64, h: f64, x: f64, y: f64) -> (f64, f64) {
     let u0 = 0.17;
     let yc = h / 2.0;
-    let delta = (h / 18.0).max(2.5);
+    // Feature sizes in cells are fixed (the 192×128 scene's): scaling them with the world would
+    // raise the Reynolds number at this low viscosity until the explicit scheme goes unstable
+    // (378×252 blew up within 50 generations). Bigger worlds get more waves, not bigger ones.
+    let delta = (h / 18.0).clamp(2.5, 7.0);
     let s = 1.0 / ((y - yc) / delta).cosh().powi(2);
-    let lambda = (w / 4.0).max(16.0);
+    let lambda = (w / 4.0).clamp(16.0, 48.0);
     let mut ux = u0 * s;
     let mut uy = 0.12 * u0 * (2.0 * std::f64::consts::PI * x / lambda).sin() * s;
     // Two dipoles (Lamb–Oseen pairs) moving diagonally into the jet.
-    let r0 = (h / 26.0).max(3.0);
+    let r0 = (h / 26.0).clamp(3.0, 5.0);
     let d = 2.4 * r0;
     for (cx, cy, dir) in [(w * 0.22, h * 0.2, (1.0f64, 1.0f64)), (w * 0.78, h * 0.8, (-1.0, -1.0))] {
         let n = (dir.0 * dir.0 + dir.1 * dir.1).sqrt();
@@ -211,5 +214,37 @@ mod tests {
         let b = lab_world(&Hash::default(), &p);
         assert!(Arc::ptr_eq(&a, &b));
         assert_eq!((a.w, a.h), (32, 32));
+    }
+}
+
+#[cfg(test)]
+mod regime_probe {
+    use super::*;
+    #[test]
+    #[ignore = "diagnostic"]
+    fn big_world_stays_in_range() {
+        let rule = crate::devnet::default_rule("lbm").expect("lbm");
+        for (n, region, pre) in [(126u32, [3, 2], 1500u32), (126, [4, 2], 1500), (32, [6, 4], 1500), (62, [4, 3], 1500)]
+        {
+            let p = StencilParams {
+                point: [0, 0, 0],
+                rule,
+                n,
+                gens: 1,
+                slot_ticks: 2,
+                genesis_region: region,
+                rows_per_trace_row: 2,
+                pattern: 2 | (pre << 8),
+            };
+            let w = lab_world(&Hash::default(), &p);
+            let max = w.data.iter().max().copied().unwrap_or(0);
+            let mut worst = (0i64, 0i64);
+            for c in w.data.chunks(9) {
+                let (rho, mx, my) = Lbm::moments(c);
+                worst = (worst.0.max(rho), worst.1.max(mx.abs().max(my.abs())));
+            }
+            println!("n {n} region {region:?} preroll {pre}: max g {max}, max rho {}, max |m| {}", worst.0, worst.1);
+            assert!(max < 1 << 16 && worst.0 < 1 << 13 && worst.1 < 512, "left the LBM regime");
+        }
     }
 }

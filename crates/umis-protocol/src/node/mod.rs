@@ -96,6 +96,8 @@ pub struct NodeConfig {
     /// Drop block bodies (with their proofs) this many slots behind finality, every beacon
     /// height (needs `keep_blocks = false`; for in-process labs, not real nodes).
     pub body_keep_slots: Option<u64>,
+    /// Count `body_keep_slots` from the head instead of finality (states are kept either way).
+    pub body_from_head: bool,
 }
 
 impl NodeConfig {
@@ -114,6 +116,7 @@ impl NodeConfig {
             agg_min_age: 0,
             prune_aggregated: true,
             body_keep_slots: None,
+            body_from_head: false,
         }
     }
 }

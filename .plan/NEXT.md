@@ -135,6 +135,19 @@ Read `.plan/HANDOFF.md` first (how to build, test, machine quirks, conventions).
     ≈ 4 s/generation for 24 zones; P100 about 3× that. Open: proofs are gossiped to every in-process node (copy +
     hash per node dominates the event loop at P100); larger zones (item 10) would cut cost per cell ~2–5×.
 
+12. **Speed settings + checkpoints (2026-12-07, owner: "design, implement and eval 1. 2., plan 3., document 5."):**
+    - Leaf P100 per cell (load ≈ 10): 32² 1 slot 0.31 ms (~1,240× native) · 32² 8 slots 0.12 · 62² 8 slots 0.070 ·
+      **126² 8 slots 0.047 ms (~170×)**, verify 0.10 → 0.022 ms, 3.9 GB per job. Lab: `--slots-per-commit` (beacon
+      slot `4·k` ticks), `--n 126` works (scene stability, 64 MB stacks).
+    - `agg_every` (genesis, CLI `--agg-every`): only checkpoint commitments have an aggregation window. SimNet
+      `stencil-agg-checkpoints` (oracle now links only commit-slot neighbours: retention differs per entry).
+    - TASK-6: steps outside the provable regime are refused (`ZoneTask::check_step`), not truncated.
+    - Plan for sampled proving: `docs/zk/notes/plan-sampled-proving.md` (6–8 days); idea: `idea-gkr-stencil.md`.
+    - **Open:** intermittent `MissingProof` for one zone's first commitment (zone 7, seed 7) in 2 of ~7 STARK lab
+      runs at 24 zones, all overlapping other heavy processes; not reproduced in 3 debug runs. Suspect a
+      fork-tie broken by hash-map order. Liveness only (divergence stayed 0). P100 lab > 40 GB (block bodies kept
+      until finality on 8 in-process nodes).
+
 ## Commands (copy-paste)
 
 ```sh

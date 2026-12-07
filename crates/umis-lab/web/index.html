@@ -109,12 +109,13 @@
     <div class="form">
       <label>zones x <input name="rx" type="number" min="1" max="8"></label>
       <label>zones y <input name="ry" type="number" min="1" max="8"></label>
-      <label>cells per zone <select name="n"><option>16</option><option>24</option><option>32</option><option>48</option><option>64</option></select></label>
+      <label>cells per zone <select name="n"><option>16</option><option>24</option><option>32</option><option>48</option><option>62</option><option>126</option></select></label>
       <label>proofs <select name="proof"><option value="mock">mock (protocol only, fast)</option><option value="test">STARK test preset (real AIR, fast FRI)</option><option value="p100">STARK P100 (≥ 100 proven bits)</option></select></label>
       <label>provers <input name="provers" type="number" min="2" max="16"></label>
       <label>worker threads <input name="threads" type="number" min="1" max="8"></label>
       <label>pre-roll gens <input name="preroll" type="number" min="0" max="4096"></label>
       <label>proof lag L <input name="proof_lag" type="number" min="1" max="8"></label>
+      <label>generations per proof <select name="spc"><option value="4">4</option><option value="8">8 (cheaper per slot)</option></select></label>
       <label>seed <input name="seed" type="number" min="0"></label>
     </div>
     <p class="estimate" id="estimate"></p>

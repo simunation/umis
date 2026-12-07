@@ -93,6 +93,12 @@ pub trait ZoneTask: Send + Sync + 'static {
     fn empty_neighbour_input(ctx: &Self::Ctx, port: PortId) -> Bytes;
     fn decode_inputs(ctx: &Self::Ctx, ports: &BTreeMap<PortId, Bytes>) -> Result<Self::Inputs>;
     fn step(ctx: &Self::Ctx, s: &Self::State, i: &Self::Inputs, slot: u64) -> Self::State;
+    /// Refuse a step the task cannot represent or prove (e.g. a fixed-point fluid leaving its
+    /// regime). Execution then fails: honest nodes do not mint the slot, and a block that claims
+    /// it does not re-execute (a provable fault), instead of a silently wrapped state.
+    fn check_step(_ctx: &Self::Ctx, _s: &Self::State, _i: &Self::Inputs, _slot: u64) -> Result<()> {
+        Ok(())
+    }
     fn outputs(ctx: &Self::Ctx, s: &Self::State) -> BTreeMap<PortId, Bytes>;
     fn encode_state(ctx: &Self::Ctx, s: &Self::State) -> Bytes;
     fn decode_state(ctx: &Self::Ctx, b: &[u8]) -> Result<Self::State>;
@@ -206,6 +212,7 @@ impl<T: ZoneTask> ZoneInstance for Instance<T> {
             }
         }
         let i = T::decode_inputs(&self.ctx, &full)?;
+        T::check_step(&self.ctx, &s, &i, slot)?;
         Ok(T::encode_state(&self.ctx, &T::step(&self.ctx, &s, &i, slot)))
     }
 
