@@ -99,9 +99,46 @@ Read `.plan/HANDOFF.md` first (how to build, test, machine quirks, conventions).
      GENESIS_ARGS="--task stencil --rule heat --n-loc 32 --region 2,2 --slot-ticks 16 --stark-config
      koalabear-agg --agg-lag 8" scripts/devnet.sh 4`.
 
+10. **Review 2026-12-03 (owner: "anything that leads to significant speedup? are the proofs correct?"):**
+    soundness and speed review; details in `docs/zk/notes/review-2026-12-03.md`. Soundness: no hole found
+    (Fiat–Shamir binds publics, preprocessed commitments and heights; every batch AIR has preprocessed columns, so
+    heights are pinned; field-wrap bounds per rule; LogUp ≪ p; aggregate relation from public params; only
+    proven FRI regimes). Residual risk: unaudited Plonky3 rc.2 + P3R + 4 local patches. Speed ideas, ranked
+    (none built):
+    1. **Fill the trace height (zone size):** `MIN_HEIGHT = 64` and a 32² zone uses 17 of 64 rows. Layer 1 ∝
+       width ∝ n, cells ∝ n², so per cell everything drops up to n ≈ 126 (64 rows full). Measured LBM (load ≈ 13):
+       per cell, leaf 0.36 → 0.135 ms, verify 0.10 → 0.021 ms, proof 5.8 → 1.4 KB, **aggregation (leaf + layer 1
+       + 2-to-1) 6.5 → 1.2 ms (~5.5×)**; 126² still 101.8 / 103.2 bits. Config only (genesis `n`).
+    2. **Stacked slots:** several slots of a zone (or consecutive commitments) stacked vertically in one cells AIR
+       fill the same padding without bigger zones; same gain for small zones, needs `batch.rs` and aggregator
+       batching across commitments.
+    3. Hash limbs as expressions + halo row mask (−19 % width, known from item 8).
+    4. LogUp-GKR (Papini–Haböck 2023, Stwo): removes committed LogUp columns (35–60 % of opened width); large,
+       no Plonky3/P3R support.
+    5. GPU LDE + quotient on device: blocked on PCIe links.
+    6. WHIR/STIR: fewer queries, cheaper recursion; very large, not in P3R.
+    Correctness upgrade: machine-check RULE-2 (unique next values) per rule with an SMT solver or exhaustive small
+    widths (Picus/QED²-style), instead of prose plus targeted forgery tests.
+
+11. **Fluid Lab (2026-12-05, owner: "design an aesthetic, clear simulation of LBM … web visualization … attacks …
+    stepping back"):** `crates/umis-lab`, guide `docs/lab.md`. An LBM world (default 6×4 zones of 32², lab scene
+    pattern 2 = jet + dipoles with a native pre-roll) on an in-process SimNet of 8 full-node provers (no members), a
+    parallel deterministic prover pool (≤ 8 threads, proving lanes), a monolithic reference check, an attack
+    catalogue (fake physics via `Adversary::tamper`, garbled root, non-causal input, equivocation, withheld proofs,
+    junk proofs, corrupt shares, slow link, crash/restore, split/heal), scenario playlists, an attack ledger, and
+    deterministic rewind (replay with a prove cache). Web dashboard served by the binary (vanilla JS, no build step).
+    Protocol/SimNet changes made for it: **bug fix** — minters now keep their own output bundles (gossip never
+    returns to the sender; with full-node minters zones held about every other slot, regression test
+    `full_node_minters_advance_every_slot`, mutation-checked); `MintVariant::Tamper`; `NodeConfig::body_keep_slots`
+    + `BeaconChain::drop_bodies`; `Ctx::with_exec_memo` (SimNet on); SimNet worker pool, job lanes, bounded prove
+    cache, observer log. Throughput (shared machine, load 13–20): mock ≈ 0.35 s/generation, STARK test preset
+    ≈ 4 s/generation for 24 zones; P100 about 3× that. Open: proofs are gossiped to every in-process node (copy +
+    hash per node dominates the event loop at P100); larger zones (item 10) would cut cost per cell ~2–5×.
+
 ## Commands (copy-paste)
 
 ```sh
+cargo run --release -p umis-lab -- --proof test                       # Fluid Lab: http://127.0.0.1:18432
 scripts/vendor-p3r.sh                                                  # after a fresh clone (check.sh runs it)
 CARGO_BUILD_JOBS=8 scripts/check.sh                                   # gate (native)
 cargo test --release -p umis-stencil -p task-stencil -p umis-agg      # proof tests

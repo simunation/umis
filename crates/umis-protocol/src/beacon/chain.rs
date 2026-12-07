@@ -300,6 +300,18 @@ impl BeaconChain {
         old.saturating_sub(new)
     }
 
+    /// Drops the bodies of blocks finalized more than `keep_slots` slots ago (nodes that never
+    /// serve syncing peers; the lab keeps memory flat with it). States and hash links stay.
+    pub fn drop_bodies(&mut self, keep_slots: u64) {
+        let Some(fslot) = self.finalized().slot else { return };
+        let cut = fslot.saturating_sub(keep_slots);
+        for e in self.entries.values_mut() {
+            if e.slot.is_some_and(|s| s < cut) {
+                e.block = None;
+            }
+        }
+    }
+
     /// Drops states (and side blocks) older than `keep_slots` before the
     /// finalized block; canonical entries stay as hash links, with their
     /// blocks if `keep_blocks` (to serve syncing peers).

@@ -62,6 +62,7 @@ pub fn genesis_board(seed: &Hash, p: &StencilParams, point: [i32; 3]) -> Grid {
             }
             g
         }
+        RuleId::Lbm { .. } if crate::lab::is_lab_pattern(p) => crate::lab::lab_board(seed, p, point),
         RuleId::Lbm { .. } => {
             // A shear layer across the whole world: the middle band flows right, the rest
             // left, with a small transverse wave that rolls up into Kelvin–Helmholtz vortices
